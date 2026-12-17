@@ -417,6 +417,35 @@ class TestLive(unittest.TestCase):
         self.assertIn("d", downs)
         self.assertNotIn("w", downs)
 
+    def test_zero_stamina_on_sand_and_one_retry(self):
+        from petit_fish.fishing.food import eat_food
+        low = ready()
+        low.image[590:720,990:1155] = (85,127,180)
+        cv2.putText(low.image, "0", (1022,660), 0, .74, (42,98,191), 3)
+        cv2.putText(low.image, "Z", (1087,688), 0, .5, (235,245,255), 2)
+        self.assertTrue(low_stamina_hud(low))
+        self.ctx.last_eat_time = self.ctx.eat_backoff_until = 0.
+        self.ctx.grab_frame.return_value = low
+        self.assertTrue(eat_food(self.ctx))
+        self.assertFalse(eat_food(self.ctx))
+        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], ["z","z"])
+        self.assertEqual(self.ctx.stats.stamina_refills, 0)
+
+    def test_stamina_message_after_cast_releases_mouse_first(self):
+        from petit_fish.fishing.live import cast
+        ctx = self.ctx
+        ctx.last_eat_time = ctx.eat_backoff_until = 0.
+        ctx.last_frame = ctx.grab_frame.return_value = ready()
+        ctx.target_fish = MagicMock()
+        ctx.ocr.recognize.return_value = RecognitionResult(True,.98,detail={"matched_texts":["力气不足"]})
+        ctx.config.cast.max_hold_ms = 600
+        with patch("petit_fish.fishing.live.follow_shadow",return_value=None), patch(
+                "petit_fish.fishing.live.time") as clock:
+            clock.perf_counter.side_effect = [10.,10.1,10.5,10.7,10.71]
+            self.assertFalse(cast(ctx,(400,330)))
+        self.assertEqual([e[1] for e in ctx.input.events],["mouse_down","mouse_up","key_down","key_up"])
+        self.assertEqual(ctx.input.events[-2][2]["key"],"z")
+
     def test_low_stamina_hud_and_scene_similarity_stuck_detection(self):
         # 1) 空白海面不应误触发低体力
         base = ready()

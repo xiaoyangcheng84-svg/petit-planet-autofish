@@ -8,8 +8,9 @@ import time
 from typing import TYPE_CHECKING
 
 from petit_fish.core.types import Frame, OverlayBox, PixelRect, RecognitionResult, ReelCommand
+from petit_fish.fishing.food import can_eat, eat_food, stamina_message
 from petit_fish.vision.cast_aim import follow_shadow, solid_ring
-from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud
+from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud, low_stamina_hud
 from petit_fish.vision.line_color import LineTracker
 
 if TYPE_CHECKING:
@@ -199,6 +200,10 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
     initial = ctx.last_frame
     if ctx.is_stopped() or initial is None or ctx.target_fish is None or classify_hud(initial) != Hud.READY:
         return False
+    if low_stamina_hud(initial) and can_eat(ctx):
+        eat_food(ctx)
+        ctx.target_fish = None
+        return False
     scale = initial.height/800
     shoal = ctx.target_fish.label == "shoal"
     marker = None
@@ -214,6 +219,8 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
     no_marker_frames = 0
     start = now = time.perf_counter()
     last_seen = start
+    notice = None
+    aiming = exhausted = False
     ctx.input.action_down(btn)
     try:
         while not ctx.is_stopped() and time.perf_counter()-start < cfg.max_hold_ms/1000:
@@ -228,6 +235,16 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
             now = time.perf_counter()
             if (now-start)*1000 >= cfg.max_hold_ms:
                 break
+            if hud == Hud.CAST:
+                aiming = True
+                notice = None
+            elif not aiming and ctx.config.settle.auto_eat_food:
+                if low_stamina_hud(frame):
+                    exhausted = True
+                    break
+                # 提示可能在松开鼠标之前消失。保留一帧，失败后再读文字。
+                if notice is None and now - start >= .4:
+                    notice = frame
             current = follow_shadow(frame, target, shoal)
             if current is not None:
                 target = current
@@ -306,6 +323,18 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
     # 即使未确认，松键也可能触发抛竿动画。先给界面时间切换，避免旧画面导致立即重按。
     if not ctx.wait_interruptible(cfg.cast_settle_ms/1000):
         return False
+    if not aiming and (exhausted or notice is not None) and can_eat(ctx):
+        post = ctx.grab_frame()
+        if post is None:
+            return False
+        if classify_hud(post) == Hud.READY and (
+                exhausted or low_stamina_hud(post)
+                or (notice is not None and stamina_message(ctx, notice))
+                or stamina_message(ctx, post)):
+            log.info("抛竿时提示力气不足，已松开鼠标，先补充力气再重新找鱼")
+            ctx.target_fish = None
+            eat_food(ctx)
+            return False
     if not matched:
         # 若浮漂已是实线圈且紧贴鱼影吸引半径边缘（例如近岸最小射程边界），且成功进入已抛竿状态，允许等待咬钩
         if near_enough and last_is_solid and marker is not None and now-last_seen < .20:

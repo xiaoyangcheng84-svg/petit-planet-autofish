@@ -20,6 +20,7 @@ import numpy as np
 
 from petit_fish.core.config import NavigationConfig, resolve_project_path
 from petit_fish.core.types import Frame, OverlayBox, PixelRect, Pose2D
+from petit_fish.fishing.food import can_eat, eat_food
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.vision.roi import imread_unicode
 from petit_fish.vision.pier import PierView, inspect_pier
@@ -591,34 +592,15 @@ class CoastlineVisualNavigator:
                         continue
                     pier_streak = 0
 
-                # 0. 巡逻途中若检测到力气不足（右下角橙红告警 + Z 标），立刻停步按 Z 吃食物补体力
-                if (
-                    self.context.is_live
-                    and self.context.config.settle.auto_eat_food
-                    and now >= max(getattr(self.context, "last_eat_time", 0.0) + 5.0, getattr(self.context, "eat_backoff_until", 0.0))
-                    and low_stamina_hud(frame)
-                ):
+                if self.context.is_live and low_stamina_hud(frame) and can_eat(self.context):
                     self._release_keys()
-                    moving_strafe = sprinting = False
                     self._reset_motion()
-                    adjust_key = None
-                    fk = self.context.config.input.food_hotkey
-                    logger.info("巡逻途中检测到力气不足，自动按 [%s] 吃食物补充体力", fk.upper())
-                    inp.press_action(fk, hold_ms=85)
-                    self.context.last_eat_time = time.perf_counter()
-                    self.context.stats.stamina_refills += 1
-                    self.context.publish_state()
-                    if not self.context.wait_interruptible(0.95):
+                    self._reset_progress()
+                    moving_strafe = sprinting = False
+                    adjust_key = last_fish_pt = None
+                    fish_streak = 0
+                    if not eat_food(self.context):
                         return False
-                    post = self.context.grab_frame()
-                    if post is not None and classify_hud(post) == Hud.UNKNOWN:
-                        logger.warning("按 [%s] 后弹出食物选择栏，自动按 Esc 关闭并暂缓自动吃食物 60s", fk.upper())
-                        inp.press_key("esc", hold_ms=65)
-                        self.context.eat_backoff_until = time.perf_counter() + 60.0
-                        if not self.context.wait_interruptible(0.45):
-                            return False
-                    self._anchor_sig = None
-                    self._anchor_time = None
                     continue
 
                 # 1. 在走出最小起步步距且不在不可达鱼影跳过冷却期时，持续扫描真实黑鱼/金边鱼影

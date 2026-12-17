@@ -85,23 +85,38 @@ def catch_banner(frame: Frame) -> bool:
             and np.median(text) < 140 and np.mean(_light(panel[:8, 72:155])) < 18)
 
 
-def low_stamina_hud(frame: Frame) -> bool:
-    """检测右下角 Z 食物槽左侧的橙红色低体力告警数字（力气 <= 5 含 0/1/3/5，同时核对下方白色 Z 键标）。"""
+def stamina_warning(frame: Frame) -> bool | None:
+    """红色低力气为 True，白色正常为 False，未看到食物槽或无法确认则为 None。"""
     panel = _corner(frame, -290, 590, 165, 130)
     hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
-    # 左侧体力数字区：高体力(>=6)为纯白数字，低体力(<=5，含 0)变为橙红色数字
-    num_hsv = hsv[35:85, 10:56]
-    orange_num = ((num_hsv[:, :, 0] <= 18) | (num_hsv[:, :, 0] >= 168)) & (num_hsv[:, :, 1] >= 115) & (num_hsv[:, :, 2] >= 135)
-    white_num = (num_hsv[:, :, 1] <= 55) & (num_hsv[:, :, 2] >= 190)
-    o_cnt = int(np.count_nonzero(orange_num))
-    w_cnt = int(np.count_nonzero(white_num))
-    if not (45 <= o_cnt <= 450 and w_cnt < 30):
+    # Z 位于深色键帽上。按连通区域定位，避免把邻近的白色食物数量当成键标。
+    key = cv2.inRange(hsv[78:125, 80:124], (0, 0, 157), (179, 75, 255))
+    if not any(6 <= w <= 19 and 7 <= h <= 20 and 24 <= area <= 200
+               and abs(x + w / 2 - 22) <= 10
+               for x, y, w, h, area in cv2.connectedComponentsWithStats(key)[2][1:]):
+        return None
+
+    # 橙色沙地也能覆盖整个数字区域。只取高饱和字芯，并校验单个数字的位置、大小。
+    numbers = hsv[35:85, 10:56]
+    def has_digit(mask: np.ndarray) -> bool:
+        for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
+            if (5 <= w <= 23 and 11 <= h <= 28 and 29 <= area <= 335
+                    and 9 <= x + w/2 <= 32 and 15 <= y + h/2 <= 34):
+                return True
         return False
-    # 核对圆圈正下方的白色 Z 快捷按键图标，排除沙滩/地面橙色杂物误触发
-    z_hsv = hsv[92:122, 82:122]
-    z_white = (z_hsv[:, :, 1] <= 65) & (z_hsv[:, :, 2] >= 165)
-    z_cnt = int(np.count_nonzero(z_white))
-    return 18 <= z_cnt <= 320
+
+    if has_digit(cv2.inRange(numbers, (0, 0, 175), (179, 68, 255))):
+        return False
+    for saturation in (160, 185, 125):
+        mask = (cv2.inRange(numbers, (0, saturation, 117), (18, 255, 255))
+                | cv2.inRange(numbers, (170, saturation, 117), (179, 255, 255)))
+        if has_digit(mask):
+            return True
+    return None
+
+
+def low_stamina_hud(frame: Frame) -> bool:
+    return stamina_warning(frame) is True
 
 
 def cast_marker(frame: Frame) -> tuple[int, int] | None:

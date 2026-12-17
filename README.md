@@ -1,4 +1,4 @@
-# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.21
+# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.22
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)
@@ -9,10 +9,16 @@
 ## 如何开始
 
 1. 在远航星海边装备鱼竿。关闭大地图和菜单，面向海面，让画面同时看见水和岸。使用默认键鼠提示与左键钓鱼。
-2. 下载 [v0.3.21 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.21/PetitPlanetAutoFish-v0.3.21-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
+2. 下载 [v0.3.22 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.22/PetitPlanetAutoFish-v0.3.22-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
 3. 保持默认「海岸自动寻路钓鱼」，选择面海向右或向左，首次可将最大钓获数设为 1。点击「启动寻路钓鱼」。
 4. 保持游戏在前台。F9 暂停或恢复，F10 停止，F8 保存截图。切换窗口后会暂停，回到游戏按 F9 恢复。若目标鱼影因海岸空气墙或射程无法触达，程序会自动收竿重调或跳过该鱼继续巡逻，不再停机。
 5. 需要排查时查看 `logs/petit_fish_日期.log` 和 `logs/snapshots`。录像校准环境为 2560×1600，系统缩放 150%。已在 2560×1600 实机验证键盘、沿岸寻鱼、拖动抛竿和红线点按。其他分辨率和长时间环岛尚未实测。
+
+## v0.3.22 修复低体力自动进食
+
+- 改为识别体力数字的笔画和 Z 键标，修复沙滩背景下漏掉红色 0 的情况。
+- 点击钓鱼后若没有进入瞄准，检查画面中的“力气不足”等中文提示。先松开鼠标并确认持竿待机，再按食物快捷键。
+- 仅在进食后仍持续显示红色数字时补按一次。两次均无效时暂停进食 60 秒。请在游戏里给 Z 槽装备食物，并勾选“低体力自动按 Z 吃食物”。
 
 ## v0.3.21 根治近岸浪带反复按 W 前凑与凹形海滩顺滑过弯
 
@@ -245,7 +251,7 @@ python scripts/replay_fishing.py frames --fps 10 --out report.json
 python packaging/build_release.py
 ```
 
-默认输出至 `dist/v0.3.21/PetitPlanetAutoFish/` 和 `dist/PetitPlanetAutoFish-v0.3.21-win-x64.zip`。同版本重新打包时自动新建带序号的程序目录。
+默认输出至 `dist/v0.3.22/PetitPlanetAutoFish/` 和 `dist/PetitPlanetAutoFish-v0.3.22-win-x64.zip`。同版本重新打包时自动新建带序号的程序目录。
 
 ## 八、开源协议与免责声明
 

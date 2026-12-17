@@ -24,6 +24,7 @@ from petit_fish.core.types import (
     ReelCommand,
 )
 from petit_fish.fishing import live
+from petit_fish.fishing.food import can_eat, eat_food
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.fishing.tension_controller import TensionReelController
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
@@ -177,8 +178,7 @@ class LowStaminaRecognizer(CustomRecognition):
         if not context.config.settle.auto_eat_food:
             return RecognitionResult(hit=False, algorithm="LowStamina(disabled)")
         if context.is_live:
-            now = time.perf_counter()
-            if now < max(context.last_eat_time + 5.0, context.eat_backoff_until):
+            if not can_eat(context):
                 return RecognitionResult(hit=False, algorithm="LowStamina(cooldown)")
             if classify_hud(frame) != Hud.READY:
                 return RecognitionResult(hit=False, algorithm="LowStamina(not_ready)")
@@ -194,24 +194,7 @@ class LowStaminaRecognizer(CustomRecognition):
 
 class EatFoodAction(CustomAction):
     def run(self, context: FishingContext, reco: RecognitionResult, param: dict[str, Any]) -> bool:
-        key = context.config.input.food_hotkey
-        logger.info("检测到力气不足，自动按 [%s] 吃食物补充体力", key.upper())
-        context.input.release_all()
-        context.input.press_action(key, hold_ms=85)
-        context.last_eat_time = time.perf_counter()
-        context.stats.stamina_refills += 1
-        context.publish_state()
-        if not context.wait_interruptible(0.95):
-            return False
-        if context.is_live:
-            post = context.grab_frame()
-            if post is not None and classify_hud(post) == Hud.UNKNOWN:
-                # 快捷食物栏为空时按 Z 会弹出食物选择抽屉，自动按 Esc 关闭并退避 60s 避免循环弹窗
-                logger.warning("按 [%s] 后界面切换为食物选择栏（可能食物已耗尽或未装备），自动按 Esc 关闭并暂缓自动吃食物 60s", key.upper())
-                context.input.press_key("esc", hold_ms=65)
-                context.eat_backoff_until = time.perf_counter() + 60.0
-                context.wait_interruptible(0.45)
-        return True
+        return eat_food(context)
 
 
 # ──────────────────────────────────────────────────────────────────────
