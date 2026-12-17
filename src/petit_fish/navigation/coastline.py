@@ -201,7 +201,7 @@ class CoastlineVisualNavigator:
         self._left_origin = False
         rail = view.rail_exit
         sign = rail or (-1 if self.direction == "clockwise" else 1)
-        self.direction = "clockwise" if sign > 0 else "ccw"
+        original_right = self.direction == "clockwise"
         self._last_sea_side = sign
         side = self.cfg.move_right_key if sign > 0 else self.cfg.move_left_key
         self.context.character_facing = "unknown"
@@ -218,6 +218,12 @@ class CoastlineVisualNavigator:
                 return None
             return frame
 
+        def resume_bypass(ramp: PierView, frame: Frame) -> bool:
+            logger.info("退出夹角后重新看清桥口，恢复原方向绕行")
+            ok = self._bypass_pier(ramp, frame)
+            self._pier_cooldown = time.perf_counter() + 5.
+            return ok
+
         # 镜头朝向角落时斜走会撞上另一面墙，先单独松开前进并后退。
         for _ in range(2 if view.rail_exit else 1):
             if view.grass >= .12 or view.sand < .22:
@@ -227,7 +233,9 @@ class CoastlineVisualNavigator:
             f = probe()
             if f is None:
                 return False
-            view = inspect_pier(f.image, sign > 0)
+            view = inspect_pier(f.image, original_right, tracking=True)
+            if view.visible and view.bottom >= .46 and view.sand >= .24 and view.grass < .12:
+                return resume_bypass(view, f)
             if not view.rail_exit:
                 break
 
@@ -239,10 +247,14 @@ class CoastlineVisualNavigator:
             f = probe()
             if f is None:
                 return False
-            view = inspect_pier(f.image, sign > 0)
+            view = inspect_pier(f.image, original_right, tracking=True)
+            if view.visible and view.bottom >= .46 and view.sand >= .24 and view.grass < .12:
+                return resume_bypass(view, f)
             obs = self.context.fish_detector.extract_coastline(f)
             if not view.rail_exit and obs.has_water and obs.water_ratio >= .18 and abs(obs.water_center_norm[0]-.53) < .17:
                 break
+        # 仅在无法从原方向识别入口时才改道。
+        self.direction = "clockwise" if sign > 0 else "ccw"
         if (not view.rail_exit and not view.visible and view.grass < .12 and view.sand >= .34
                 and obs.has_water and obs.water_ratio >= .08 and not self.context.is_stopped()):
             if not self._hold_keys([side], .32, with_sprint=False):
@@ -312,11 +324,18 @@ class CoastlineVisualNavigator:
             view = inspect_pier(frame.image, right, tracking=True)
         if not sandy(view) or not view.visible:
             return reverse("入口不可见")
-        # 分步回正，若角度变大或桥板移出画面，撤销最后一次转镜，避免越转越偏。
-        for _ in range(5):
-            if abs(view.angle) <= 9:
+        # 先小幅试转，偶尔看不清板缝时复核一次。角度不可靠时退到沙地
+        # 扩大视野，再小步对齐；不能因单帧丢桥就把巡逻方向永久反转。
+        backed = crossed = sideways = stagnant = 0
+        retries = 0
+        for i in range(8):
+            if not sandy(view):
+                return reverse("已到沙地边缘")
+            if view.visible and abs(view.angle) <= 9:
                 break
-            limit = min(72, self.cfg.max_turn_dx_per_step)
+            if not view.visible:
+                break
+            limit = min(35 if i == 0 or retries else 90, self.cfg.max_turn_dx_per_step)
             dx = round(np.clip(view.angle * self.cfg.yaw_px_per_deg * 1.7, -limit, limit))
             self.context.input.move_relative(dx, 0)
             frame = probe()
@@ -324,17 +343,39 @@ class CoastlineVisualNavigator:
                 return False
             aligned = inspect_pier(frame.image, right, tracking=True)
             if not aligned.visible or abs(aligned.angle) > abs(view.angle) + 4:
-                self.context.input.move_relative(-dx, 0)
+                frame = probe()
+                if frame is None:
+                    return False
+                aligned = inspect_pier(frame.image, right, tracking=True)
+            if aligned.visible and abs(aligned.angle) <= abs(view.angle) + 4:
+                view = aligned
+                continue
+            self.context.input.move_relative(-dx, 0)
+            frame = probe()
+            if frame is None:
+                return False
+            view = inspect_pier(frame.image, right, tracking=True)
+            if view.visible and abs(view.angle) <= 16:
+                break
+            if not sandy(view) or view.sand < .35 or retries >= 2:
+                return reverse("无法重新定位坡道")
+            logger.info("桥口转镜受限，退一步重新定位，保持方向=%s", side)
+            frame = walk(self.cfg.move_back_key, .26)
+            if frame is None:
+                return False
+            backed += 1
+            retries += 1
+            view = inspect_pier(frame.image, right, tracking=True)
+            if not view.visible:
                 frame = probe()
                 if frame is None:
                     return False
                 view = inspect_pier(frame.image, right, tracking=True)
-                break
-            view = aligned
-        if not view.visible or abs(view.angle) > 16:
-            return reverse("板缝角度不稳定")
+        if view.visible and abs(view.angle) > 16:
+            return reverse("多次对齐仍无法确认桥口")
+        if not view.visible and not (backed and sandy(view) and view.sand >= .45):
+            return reverse("退步后未找到桥口")
 
-        backed = crossed = sideways = stagnant = 0
         best_bottom = view.bottom
         # 靠近入口时海面可能完全被挡，只有桥板确实在远离才允许继续后退。
         while True:
@@ -346,7 +387,7 @@ class CoastlineVisualNavigator:
                     crossed = stagnant = 0
                 if backed >= 7 or stagnant >= 2 or abs(view.angle) > 16:
                     return reverse("栏杆距离不再缩短")
-                frame = walk(self.cfg.move_back_key, .28 if view.bottom >= .60 else .20)
+                frame = walk(self.cfg.move_back_key, .37 if view.bottom >= .65 else .22)
                 if frame is None:
                     return False
                 backed += 1
@@ -370,7 +411,7 @@ class CoastlineVisualNavigator:
             # 栏杆退至人物前方才横移。允许短暂遮挡，不能只凭计时判定越过桥口。
             obs = self.context.fish_detector.extract_coastline(frame)
             sea_ok = obs.has_water and obs.water_ratio >= .048
-            if crossed >= 3 and not view.visible:
+            if crossed >= 3 and (not view.visible or view.bottom <= .46):
                 behind = inspect_pier(frame.image, not right, tracking=True)
                 if behind.visible or (crossed >= 6 and sea_ok):
                     break
@@ -380,7 +421,7 @@ class CoastlineVisualNavigator:
                 # 只允许在刚刚确认过的坡道前穿过很短的遮挡区。
                 if view.sand < .50 or crossed >= 3 or not backed:
                     return reverse("桥板和水面同时丢失")
-            frame = walk(side, .30)
+            frame = walk(side, .40 if not view.visible and view.sand >= .50 else .30)
             if frame is None:
                 return False
             crossed += 1
@@ -616,7 +657,11 @@ class CoastlineVisualNavigator:
                 view = None
                 if self.context.is_live and now >= self._pier_cooldown:
                     view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
-                    if view.rail_exit:
+                    # 护栏和坡道同时出现时优先绕行，只有看不清坡道才单独脱困。
+                    near_ramp = (view.visible and view.bottom > (.46 if view.rail_exit else .55)
+                                 and view.grass < .12 and view.sand >= .24
+                                 and (view.sea > .009 or pier_streak > 0 or view.rail_exit != 0))
+                    if view.rail_exit and not near_ramp:
                         self._release_keys()
                         self._reset_motion()
                         moving_strafe = sprinting = False
@@ -633,8 +678,6 @@ class CoastlineVisualNavigator:
                         strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
                         continue
                     rail_side = 0
-                    near_ramp = (view.visible and view.bottom > .55 and view.grass < .12
-                                 and view.sand >= .24 and (view.sea > .009 or pier_streak > 0))
                     pier_streak = pier_streak + 1 if near_ramp else 0
                     if pier_streak:
                         # 第一帧就松键。继续横跑或转镜会使窄坡道在复核前移出画面。

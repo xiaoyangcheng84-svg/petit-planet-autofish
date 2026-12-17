@@ -232,11 +232,66 @@ class TestCoastGuard(unittest.TestCase):
         lost = PierView(0., 0., .8, 0., False, .0)
         self.ctx.grab_frame.return_value = Frame(ramp())
         with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=[lost,view]), \
+             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=[lost,lost,view,view,lost,lost,view,view,lost,lost,view]), \
              patch.object(self.ctx.input, "move_relative") as turn:
             self.assertTrue(self.nav._bypass_pier(view, Frame(ramp())))
-        self.assertEqual([c.args[0] for c in turn.call_args_list], [-72,72])
+        self.assertEqual([c.args[0] for c in turn.call_args_list], [-35,35]*3)
+        self.assertEqual(self.nav.direction, "ccw")
         self.assertFalse(self.ctx.input._pressed_keys)
+
+    def test_lost_boards_at_logged_angle_recover_original_direction(self):
+        # 20:53:55 的入射角与下沿，后续模拟转镜时板缝丢失，退一步后重新出现。
+        initial = PierView(22.5, .61, .75, 0., True, .07)
+        lost = PierView(0., 0., .80, 0., False, .08)
+        aligned = PierView(5., .52, .78, 0., True, .10)
+        entrance = PierView(4., .41, .80, 0., True, .10)
+        sequence = [lost, lost, initial, aligned, entrance, lost, lost, lost, initial]
+        self.nav.direction = "ccw"
+        self.ctx.grab_frame.return_value = Frame(ramp())
+        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=sequence):
+            self.assertTrue(self.nav._bypass_pier(initial, Frame(ramp())))
+        self.assertEqual(self.nav.direction, "ccw")
+        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],list("ssaaa"))
+        self.assertFalse(self.ctx.input._pressed_keys)
+
+    def test_ramp_has_priority_over_rail(self):
+        view = PierView(2., .75, .75, 0., True, .12, -1)
+        self.ctx.is_live = True
+        self.ctx.grab_frame.side_effect = [Frame(ramp()), Frame(ramp()), None]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier",return_value=view), \
+             patch.object(self.nav, "_bypass_pier",return_value=True) as bypass, \
+             patch.object(self.nav, "_leave_corner") as escape:
+            self.nav.patrol_step_until_fish()
+        bypass.assert_called_once()
+        escape.assert_not_called()
+        self.assertEqual(self.nav.direction, "clockwise")
+
+    def test_rail_reacquires_entrance_before_reversing(self):
+        wall = PierView(0., 0., .52, 0., False, .06, -1)
+        entry = PierView(3., .64, .70, 0., True, .13)
+        f = Frame(ramp())
+        self.ctx.grab_frame.return_value = f
+        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier",return_value=entry), \
+             patch.object(self.nav, "_bypass_pier",return_value=True) as bypass:
+            self.assertTrue(self.nav._leave_corner(wall))
+        bypass.assert_called_once_with(entry,f)
+        self.assertEqual(self.nav.direction,"clockwise")
+
+    def test_lamps_and_blue_post_recover_occluded_planks(self):
+        img = np.full((300,480,3), (65,43,71),np.uint8)
+        img[:90] = (175,135,46)
+        for point in ((340,99),(446,101),(354,126),(471,128)):
+            cv2.ellipse(img,point,(3,2),0,0,360,(145,214,250),-1)
+        self.assertFalse(inspect_pier(img,True).visible)
+        cv2.line(img,(336,120),(365,251),(178,106,54),18)
+        for frame,right in [(img,True),(cv2.flip(img,1),False)]:
+            view = inspect_pier(frame,right)
+            self.assertTrue(view.visible)
+            self.assertGreater(view.bottom,.78)
+            self.assertFalse(inspect_pier(frame,not right).visible)
 
     def test_search_is_bounded_and_waits_for_confirmed_water(self):
         lost = shore(.5, 0.)

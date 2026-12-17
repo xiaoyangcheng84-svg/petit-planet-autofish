@@ -49,6 +49,32 @@ def _front_rail_exit(b: np.ndarray, g: np.ndarray, r: np.ndarray) -> int:
     return 0
 
 
+def _lit_ramp(b: np.ndarray, g: np.ndarray, r: np.ndarray, hue: np.ndarray) -> tuple[float, float] | None:
+    """有人物挡住板缝时，用两排成对桥灯估计板缝角度，用近侧蓝栏下沿测距离。"""
+    lights = ((r > 212) & (g > 170) & (r-b > 22) & (r-g > 1)).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(lights[52:225, 242:])
+    pts = [(242+int(x+w/2), 52+int(y+h/2)) for x, y, w, h, a in stats[1:]
+           if 4 <= a <= 85 and 3 <= w <= 14 and 2 <= h <= 9]
+    if not 4 <= len(pts) <= 24:
+        return None
+    pairs = [(x, y, u, v) for x, y in pts for u, v in pts
+             if 60 <= u-x <= 172 and abs(v-y) < .45*(u-x)]
+    for x,y,u,v in pairs:
+        for a,c,d,e in pairs:
+            if not (15 <= c-y <= 62 and abs((e-v)-(c-y)) <= 8 and e-v >= 13
+                    and -.06 <= (d-a)/(u-x)-1 <= .30 and abs(a-x) <= c-y):
+                continue
+            # 栏杆从靠近画面中央的一列灯向下延伸，排除平躺的横栏和浮光。
+            rail = ((hue >= 104) & (hue <= 115) & (b > 105) & (b-g > 22) & (g-r > 18))
+            strip = rail[c-6:280, max(235,a-55):a+46]
+            count, _, boxes, _ = cv2.connectedComponentsWithStats(strip.astype(np.uint8))
+            for _, top, w, h, area in boxes[1:count]:
+                if top <= 18 and h >= 43 and area >= 480 and h > w*.9:
+                    slope = ((v-y)/(u-x) + (e-c)/(d-a))*.5
+                    return float(np.degrees(np.arctan(slope))), float(c-6+top+h)/300
+    return None
+
+
 def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> PierView:
     """把行进方向统一到右侧。近岸单条浪线、木箱边缘不能作为坡道。"""
     im = cv2.resize(image, (480, 300), interpolation=cv2.INTER_AREA)
@@ -75,6 +101,11 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     if not right:
         exit_side = -exit_side
     empty = PierView(0., 0., sand, grass, False, sea, exit_side)
+    if sand >= .24 and grass < .12 and (tracking or sea > .009):
+        lit = _lit_ramp(b_ch, g_ch, r_ch, h)
+        if lit is not None:
+            angle, bottom = lit
+            return PierView(angle if right else -angle, bottom, sand, grass, True, sea, exit_side)
     # 严格要求暖木色（R > G > B 且排除海面青绿反光），防止黄昏夕阳水波纹误判为木栈桥板缝
     wood = (
         (h >= 12)
