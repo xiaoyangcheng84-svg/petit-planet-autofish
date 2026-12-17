@@ -337,6 +337,8 @@ class FishShadowDetector:
         self._onnx: ONNXYOLODetector | None = None
         self._last_frame: Frame | None = None
         self._last_coast: CoastlineObservation | None = None
+        self._last_nav_frame: Frame | None = None
+        self._last_nav_coast: CoastlineObservation | None = None
         self._try_load_onnx()
 
     def _try_load_onnx(self) -> None:
@@ -352,10 +354,64 @@ class FishShadowDetector:
             logger.warning("ONNX 模型初始化失败 (%s)，回退至传统 CV 鱼影识别", exc)
             self._onnx = None
 
+    def _expand_navigation_waves(
+        self,
+        crop: np.ndarray,
+        water: np.ndarray,
+        full_size: tuple[int, int],
+        offset: PixelRect,
+    ) -> np.ndarray:
+        """仅用于导航测距：将已确认海面连通的近岸高亮蓝浪并入水域，消除把脚边浪带当陆地而反复按 W 往前凑的问题。
+        严格要求高蓝绿差 (B-G>=16, H>=94)，绝不吞入可站立的青绿焦散浅滩、湿沙滩或草地。
+        """
+        h, w = crop.shape[:2]
+        if cv2.countNonZero(water) < int(h * w * 0.04):
+            return water
+        fw, fh = full_size
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hue, sat, val = cv2.split(hsv)
+        b, g, r = cv2.split(crop.astype(np.int16))
+        visible = np.ones((h, w), bool)
+        visible[: max(0, round(0.34 * fh) - offset.y), : max(0, round(0.24 * fw) - offset.x)] = False
+        if len(self.config.exclude_player_box) == 4:
+            p = NormalizedROI(*self.config.exclude_player_box).to_pixels(fw, fh)
+            visible[
+                max(0, p.y - offset.y) : max(0, p.y2 - offset.y),
+                max(0, p.x - offset.x) : max(0, p.x2 - offset.x),
+            ] = False
+        waves = (
+            visible
+            & (hue >= 94)
+            & (hue <= 108)
+            & (sat >= 176)
+            & (val >= 95)
+            & (val <= 242)
+            & ((b - g) >= 16)
+            & ((g - r) >= 45)
+        )
+        wave_band = (waves & (cv2.blur(waves.astype(np.float32), (25, 17)) > 0.45)).astype(np.uint8) * 255
+        if not cv2.countNonZero(wave_band):
+            return water
+        merged = cv2.morphologyEx(
+            cv2.bitwise_or(water, wave_band),
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 15)),
+        )
+        merged[~visible] = 0
+        near_seed = cv2.dilate(water, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))) > 0
+        num, labels, _, _ = cv2.connectedComponentsWithStats(merged)
+        out = water.copy()
+        for j in range(1, num):
+            comp = labels == j
+            if np.any(comp & near_seed):
+                out[comp] = 255
+        out[~visible] = 0
+        return out
+
     def extract_coastline(self, frame: Frame) -> CoastlineObservation:
         """从主视野提取海面分布与海岸线几何倾角（自动 960px 归一化），供海岸线寻路使用。"""
-        if frame is self._last_frame and self._last_coast is not None and self._last_coast.water_ratio >= .06:
-            return self._last_coast
+        if frame is self._last_nav_frame and self._last_nav_coast is not None and self._last_nav_coast.water_ratio >= .06:
+            return self._last_nav_coast
         work_frame = frame
         if frame.width > 1100:
             work_w = 960
@@ -371,12 +427,15 @@ class FishShadowDetector:
         if crop.size == 0:
             return CoastlineObservation(False, 0.0, (0.5, 0.5), 0.5, 0.0)
 
-        if frame is self._last_frame and self._last_coast is not None:
-            obs = self._last_coast
+        if frame is self._last_frame and self._last_coast is not None and self._last_coast.water_mask is not None:
+            base_water = self._last_coast.water_mask
         else:
-            water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height), offset)
-            obs = self._coast_geometry(water, offset, work_frame)
+            base_water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height), offset)
+        nav_water = self._expand_navigation_waves(crop, base_water, (work_frame.width, work_frame.height), offset)
+        obs = self._coast_geometry(nav_water, offset, work_frame)
         if obs.has_water and obs.water_ratio >= 0.06:
+            self._last_nav_frame = frame
+            self._last_nav_coast = obs
             return obs
 
         # 导航时可看更低的窄水带，但使用与寻鱼一致的陆地排除条件。
@@ -385,7 +444,10 @@ class FishShadowDetector:
         shallow, _ = segment_smooth_water(
             ncrop, self.config, (work_frame.width, work_frame.height), noff, navigation=True)
         fallback = self._coast_geometry(shallow, noff, work_frame)
-        return fallback if fallback.water_ratio > obs.water_ratio else obs
+        res_obs = fallback if fallback.water_ratio > obs.water_ratio else obs
+        self._last_nav_frame = frame
+        self._last_nav_coast = res_obs
+        return res_obs
 
     @staticmethod
     def _coast_geometry(water: np.ndarray, offset: PixelRect, work_frame: Frame) -> CoastlineObservation:

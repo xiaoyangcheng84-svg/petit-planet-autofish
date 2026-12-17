@@ -328,3 +328,97 @@ class TestCoastGuard(unittest.TestCase):
         rev_downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
         self.assertIn("a", rev_downs)
         self.assertNotIn("s", rev_downs)
+
+    def test_night_sky_moonlight_rock_and_grass_coast_never_trigger_false_dock(self):
+        # 夜空天际线、海面白月光、海面灰蓝礁石，以及草地海岸均绝不可误判为浮码头导致“走着走着就回头”
+        def make_sandy():
+            im = np.full((300, 480, 3), (110, 92, 24), np.uint8)
+            im[185:] = (60, 43, 69)  # 夜间沙滩
+            return im
+
+        sky = make_sandy()
+        sky[:110] = (92, 68, 56)
+        moon = make_sandy()
+        moon[50:105, 40:180] = (195, 190, 175)
+        rock = make_sandy()
+        rock[45:100, 30:145] = (105, 85, 92)
+        grass_coast = np.full((300, 480, 3), (150, 105, 6), np.uint8)
+        grass_coast[185:] = (45, 130, 55)  # 草地海岸
+        grass_coast[42:89, 30:175] = (83, 115, 157)
+
+        for name, im in [("sky", sky), ("moon", moon), ("rock", rock), ("grass_coast", grass_coast)]:
+            with self.subTest(scene=name):
+                for right in (True, False):
+                    self.assertFalse(inspect_pier(im, right).dock, f"{name} 不应误触发浮码头折返")
+
+    def test_unstuck_completes_sideways_detour_and_keeps_level_across_short_bounce(self):
+        # 轻退离岸后海面从 39% 暂时缩到 22% (y=0.27) 属正常绕障空间，必须完成后续横向绕行而非立刻中止顶回原墙
+        cove_obs = CoastlineObservation(True, .39, (.55, .30), .38, 6.0, coast_y_left=.34, coast_y_right=.52)
+        after_obs = CoastlineObservation(True, .22, (.54, .26), .27, 2.0)
+        self.ctx.input = MockInputController()
+        self.ctx.grab_frame.return_value = Frame(ramp())
+        self.ctx.fish_detector.extract_coastline.return_value = after_obs
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            self.assertTrue(self.nav._unstuck_hop(cove_obs, Frame(ramp())))
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertEqual(downs.count("d"), 2, "退步后海面仍可见时必须执行第二段侧移绕过障碍")
+        self.assertIn("s", downs)
+
+        # 刚脱困后 5 秒内即使画面因前后退进变化，也不得立刻清零 _unstuck_level，防止退步-顶墙反复重置死循环
+        rng = np.random.default_rng(23)
+        img_a = rng.integers(30, 210, (300, 480, 3), dtype=np.uint8)
+        img_b = 255 - img_a
+        self.nav._unstuck_level = 2
+        self.nav._last_unstuck_time = 100.0
+        self.nav._reset_progress()
+        obs = shore(.38, .42, .54, 2.0)
+        t = 100.2
+        for i in range(28):
+            t += 0.18
+            self.nav._check_stalled_progress(Frame(img_a if i < 14 else img_b), obs, t, moving=True)
+        self.assertEqual(self.nav._unstuck_level, 2)
+        # 持续远离上次遇障超过 14 秒并产生真实位移后，才清零 _unstuck_level
+        self.nav._reset_progress()
+        t = 115.0
+        for i in range(28):
+            t += 0.18
+            self.nav._check_stalled_progress(Frame(img_a if i < 14 else img_b), obs, t, moving=True)
+        self.assertEqual(self.nav._unstuck_level, 0)
+
+    def test_nearshore_blue_surf_not_starved_by_fish_detect_cache(self):
+        # 实机夜晚凹滩：远处深海平滑 (y=60..165)，近岸大片高亮蓝浪纹 (y=165..265, H≈98, S≈245, B-G>=35)，下方为紫红沙滩。
+        # 先调用 detect() 缓存鱼影平滑水体后，extract_coastline() 仍须合并连通近岸蓝浪，避免误判离海太远而反复按 W 往前凑。
+        from petit_fish.vision.fish_shadow import FishShadowDetector
+
+        img = np.zeros((540, 960, 3), dtype=np.uint8)
+        img[:165, :] = (165, 118, 12)  # 平滑远海
+        img[165:265, :] = (210, 152, 14)  # 近岸高亮蓝浪带
+        for y in range(168, 262, 7):
+            cv2.line(img, (0, y), (959, y), (242, 182, 22), 2)
+        img[265:, :] = (92, 48, 104)  # 紫红夜沙滩
+        f = Frame(img)
+        det = FishShadowDetector(self.ctx.config.fish_shadow)
+        det.detect(f, max_y_ratio=0.52)
+        obs = det.extract_coastline(f)
+        self.assertTrue(obs.has_water)
+        self.assertGreaterEqual(obs.coast_y_center_norm, 0.43, "近岸蓝浪带应计入导航岸线高度，避免误触 RETURN_SEA 按 W")
+        status, _, side, key = self.nav.coast_controls(obs, 1.0)
+        self.assertTrue(side)
+        self.assertIsNone(key)
+
+    def test_concave_bay_bend_and_headland_pivot_camera_without_pressing_forward(self):
+        # 1) 凹形海滩行进侧水线后退 (L=0.52, C=0.385, R=0.27) 时，应停步快转镜头贴湾 (FACE_SEA)，绝不切入 RETURN_SEA 按 W 空顶空气墙
+        bend_obs = CoastlineObservation(True, .38, (.44, .32), .385, -11.0, coast_y_left=.52, coast_y_right=.27)
+        st, dx, side, key = self.nav.coast_controls(bend_obs, 2.0)
+        self.assertEqual(st, "FACE_SEA")
+        self.assertLess(dx, 0)
+        self.assertFalse(side)
+        self.assertIsNone(key)
+
+        # 2) 凹形海滩尽头草地/蘑菇岬角完全挡住前侧 (R=None, L=0.36, C=0.35, wc_x=0.38) 时，同样原地左转对海而非按 W 冲上草地
+        headland_obs = CoastlineObservation(True, .16, (.38, .28), .35, -3.5, coast_y_left=.36, coast_y_right=None)
+        st2, dx2, side2, key2 = self.nav.coast_controls(headland_obs, 3.0)
+        self.assertEqual(st2, "FACE_SEA")
+        self.assertLess(dx2, 0)
+        self.assertFalse(side2)
+        self.assertIsNone(key2)

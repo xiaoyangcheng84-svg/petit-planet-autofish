@@ -35,6 +35,7 @@ class CoastlineVisualNavigator:
         self.cfg = context.config.navigation
         self.direction = direction  # clockwise（面海向右沿海岸 d 走）| ccw（向左 a 走）
         self._unstuck_level = 0
+        self._last_unstuck_time = 0.0
         self._slope = 0.0
         self._last_turn = 0.0
         self._last_status = ""
@@ -169,15 +170,16 @@ class CoastlineVisualNavigator:
         sim = self._scene_similarity(self._progress_sig, cur_sig)
         if sim >= .80:
             return sim
-        # 画面已产生真实沿岸位移，滚动刷新进度锚点并清零连续受阻计数
+        # 画面已产生真实沿岸位移，滚动刷新进度锚点；仅远离上次遇障超过 14s 才清零受阻等级，避免退步再顶墙反复重置
         self._progress_sig = cur_sig
         self._progress_time = now
         self._progress_move_sec = 0.0
-        self._unstuck_level = 0
+        if now - self._last_unstuck_time >= 14.0:
+            self._unstuck_level = 0
         return None
 
     def _unstuck_hop(self, obs: Any = None, frame: Frame | None = None) -> bool:
-        """只对持续移动却没有位移的情况绕障。每一步都要看到海，避免后退冲入内陆。"""
+        """只对持续移动却没有位移的情况绕障。先保留原方向绕过礁石/凹湾，连续 3 次均失败再沿开阔岸反向。"""
         self._release_keys()
         self._reset_motion()
         self._reset_progress()
@@ -185,40 +187,45 @@ class CoastlineVisualNavigator:
         if obs is None or not obs.has_water or obs.water_ratio < .075:
             logger.info("海面不可见，停止绕障并原地转镜")
             return True
+        now_u = time.perf_counter()
+        self._last_unstuck_time = now_u
         self.context.stats.unstuck_recoveries += 1
         self.context.publish_state()
         self._unstuck_level += 1
+        reversed_dir = False
         if self._unstuck_level >= min(3, max(2, self.cfg.max_unstuck_attempts)):
             self.direction = "ccw" if self.direction == "clockwise" else "clockwise"
             self._unstuck_level = 0
             self._returning = False
             self._last_approach = None
             self._slide_until = 0.
-            self._forward_allowed = max(self._forward_allowed, time.perf_counter() + 1.15)
+            self._forward_allowed = max(self._forward_allowed, now_u + 1.15)
+            reversed_dir = True
             logger.info("连续受阻，沿原岸反向巡逻 %s", self.direction)
         side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
         forward = self.cfg.move_forward_key
-        # 优先沿海侧绕开障碍。紧贴水边或行进侧水湾内凹挡路时，斜向退开一步再沿新岸滑出，绝不立刻按 W 顶回死角。
+        # 优先保持原方向绕开障碍：Level 1 贴岸跃过或凹湾轻退；Level 2 深度斜退绕大礁石/凹角；Level 3 才反转方向。
         close = obs.coast_y_center_norm >= .34
         ahead = obs.coast_y_right if self.direction == "clockwise" else obs.coast_y_left
         cove_ahead = ahead is not None and ahead >= .46
         keys = [side]
-        if self._unstuck_level == 2 or cove_ahead:
-            if close or cove_ahead:
+        if not reversed_dir and (self._unstuck_level == 2 or cove_ahead):
+            if close or cove_ahead or obs.water_ratio >= .16:
                 keys.append(self.cfg.move_back_key)
-        elif not close and self._unstuck_level != 3 and time.perf_counter() >= self._forward_allowed:
+        elif not reversed_dir and not close and self._unstuck_level != 3 and now_u >= self._forward_allowed:
             keys.append(forward)
-            self._forward_allowed = time.perf_counter() + self._FORWARD_SEC + self._REST_SEC
+            self._forward_allowed = now_u + self._FORWARD_SEC + self._REST_SEC
         backed = self.cfg.move_back_key in keys
-        logger.info("遇障短步绕行 %s 海面=%.0f%%", "+".join(keys), obs.water_ratio*100)
+        back_sec = .34 if self._unstuck_level == 2 else .25
+        logger.info("遇障短步绕行(L%d) %s 海面=%.0f%%", self._unstuck_level, "+".join(keys), obs.water_ratio*100)
         self.context.character_facing = "unknown"
-        if not self._hold_keys(keys, .38 if backed else .36, with_sprint=False,
+        if not self._hold_keys(keys, back_sec if backed else (.48 if reversed_dir else .36), with_sprint=False,
                                jump_after=.09 if not backed else None):
             return False
         if backed:
-            # 退开凹湾后短暂禁止立刻按 W 冲回原死角，给后续沿岸侧移留出脱离空间
+            # 轻退离岸后短暂抑制 W，确保紧接着的横向绕行能真正滑过礁石/凹湾而不被 W 拉回死角
             now_after = time.perf_counter()
-            self._forward_allowed = max(self._forward_allowed, now_after + 1.15)
+            self._forward_allowed = max(self._forward_allowed, now_after + 0.95)
             self._returning = False
         if frame is None:
             return True
@@ -226,16 +233,15 @@ class CoastlineVisualNavigator:
         if probe is None or classify_hud(probe) != Hud.READY:
             return False
         after = self.context.fish_detector.extract_coastline(probe)
-        min_keep_y = .30 if backed else .36
-        if (not after.has_water or after.water_ratio < max(.18, obs.water_ratio*.64)
-                or after.coast_y_center_norm < min_keep_y
-                or (not backed and after.coast_y_center_norm < obs.coast_y_center_norm - .05)):
+        # 仅在海面真正消失或极度退远（<8% 或 y<0.16）时才中断侧移；轻退后海面略缩小属正常绕障空间，必须完成横移滑出！
+        if not after.has_water or after.water_ratio < .08 or after.coast_y_center_norm < .16:
             self._returning = True
             logger.info("绕障后水面缩小，停止横移并重新对海")
             return True
-        if abs(after.water_center_norm[0] - .53) > .16:
+        if abs(after.water_center_norm[0] - .53) > .24:
             return True
-        return self._hold_keys([side], .42 if backed else .34, with_sprint=False)
+        glide_sec = .78 if self._unstuck_level == 2 else (.52 if reversed_dir else .60)
+        return self._hold_keys([side], glide_sec, with_sprint=False, jump_after=.16)
 
     def _repeat_approach(self, frame: Frame, now: float, y: float) -> bool:
         """比较每次实际按下前进键时的位置。中途松键、短移和扫描不清空记录。"""
@@ -252,10 +258,10 @@ class CoastlineVisualNavigator:
         return bool(view.dock or view.rail_exit or view.visible)
 
     def _bridge_pending(self, view: PierView, now: float, moving: bool) -> bool:
-        """折返后累计无桥且正在沿岸侧移的时间，暂停和原地转镜不能解除锁定。"""
+        """折返后须走满冷却期并累计无桥沿岸侧移，彻底离开桥区才解除锁定，杜绝在码头附近 5 秒内往复折返。"""
         seen = self._bridge_ahead(view)
         if self._pier_latched:
-            if seen:
+            if seen or now < self._pier_cooldown:
                 self._pier_clear_since = None
                 self._pier_travel = 0.
             elif not moving:
@@ -264,12 +270,12 @@ class CoastlineVisualNavigator:
                 if self._pier_clear_since is not None:
                     self._pier_travel += min(.25, max(0., now-self._pier_clear_since))
                 self._pier_clear_since = now
-                if self._pier_travel >= 1.25 and now >= self._pier_cooldown:
+                if self._pier_travel >= 1.40:
                     self._pier_latched = False
             return False
         return seen and now >= self._pier_cooldown
 
-    def _turn_back(self, *, bridge: bool) -> bool:
+    def _turn_back(self, *, bridge: bool, view: PierView | None = None) -> bool:
         """保持面海镜头，只反转沿岸移动方向。松开上一段的前进和冲刺键。"""
         self._release_keys()
         self._reset_motion()
@@ -296,12 +302,17 @@ class CoastlineVisualNavigator:
         else:
             self.context.stats.unstuck_recoveries += 1
         self.context.publish_state()
-        logger.info("%s，沿原岸折返 %s", "看到桥或码头" if bridge else "靠岸反复受阻", side)
+        if bridge and view is not None:
+            tags = [t for t, ok in (("ramp", view.visible), ("dock", view.dock), ("rail", bool(view.rail_exit))) if ok]
+            logger.info("看到桥或码头(%s sand=%.0f%% grass=%.0f%%)，沿原岸折返 %s",
+                        "+".join(tags) or "pier", view.sand*100, view.grass*100, side)
+        else:
+            logger.info("%s，沿原岸折返 %s", "看到桥或码头" if bridge else "靠岸反复受阻", side)
         now = time.perf_counter()
-        self._pier_cooldown = now + 3.
+        self._pier_cooldown = now + (12.0 if bridge else 4.0)
         self._forward_allowed = max(self._forward_allowed, now + 1.25)
         self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.25)
-        return self._hold_keys([side], .72 if bridge else .48, with_sprint=False)
+        return self._hold_keys([side], .82 if bridge else .48, with_sprint=False)
 
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
     _FORWARD_SEC = .48
@@ -341,9 +352,17 @@ class CoastlineVisualNavigator:
     def _receding(self, obs) -> bool:
         right = self.direction == "clockwise"
         ahead = obs.coast_y_right if right else obs.coast_y_left
+        behind = obs.coast_y_left if right else obs.coast_y_right
+        offset = obs.water_center_norm[0] - .53
         slope = self._slope if right else -self._slope
         if ahead is None:
-            return slope < -9
+            # 行进侧已无水面（如凹形海滩尽头的草地/蘑菇岬角挡住前侧），水体偏在身后侧即需转镜贴湾
+            return (
+                slope < -7
+                or (right and offset < -.07)
+                or (not right and offset > .07)
+                or (behind is not None and behind >= .42)
+            )
         return ahead < .345 and ahead < obs.coast_y_center_norm - .045
 
     def coast_controls(self, obs, now: float) -> tuple[str, int, bool, str | None]:
@@ -353,21 +372,23 @@ class CoastlineVisualNavigator:
             self._forward_until = 0.
             return status, dx, side, key
         # 浅滩空气墙可能一直挡着前进，浪花变化又会使地形帧差失效。
-        # 两次靠岸均无进展时，短时间改为沿岸走。失去水面或视角偏离时仍需停下。
+        # 两次靠岸均无进展且海面充足时，改为连续长滑行沿岸推进，不再每 0.48s 停步空顶空气墙。
         y = obs.coast_y_center_norm
-        can_slide = (y >= .19 and abs(obs.water_center_norm[0]-.53) <= .135
-                     and abs(self._slope) < 16 and not self._receding(obs))
-        if now < self._slide_until and y < self._slide_start_y - .025:
+        can_slide = (y >= .19 and abs(obs.water_center_norm[0]-.53) <= .145
+                     and abs(self._slope) < 18 and not self._receding(obs))
+        if now < self._slide_until and (y < self._slide_start_y - .025 or obs.water_ratio < .085):
             self._slide_until = 0.
         if not self._forward_until and now >= self._forward_allowed and now >= self._slide_until:
             previous = self._last_approach
             attempts = 0
-            if previous is not None and now - previous[0] <= 2.4 and abs(y-previous[1]) <= .035:
+            if previous is not None and now - previous[0] <= 2.8 and abs(y-previous[1]) <= .038:
                 attempts = previous[2]
             if attempts >= 2 and can_slide and obs.water_ratio >= .085:
-                self._slide_until = now + .48
+                slide_dur = 1.85 if obs.water_ratio >= .15 else .48
+                self._slide_until = now + slide_dur
                 self._slide_start_y = y
-                self._last_approach = None
+                # 海面充足时保留 1 次空气墙记忆，长滑行结束后最多轻探 1 次即可继续连续横移
+                self._last_approach = (now + slide_dur, y, 1) if obs.water_ratio >= .15 else None
             else:
                 self._last_approach = (now, y, attempts + 1)
         if now < self._slide_until and y >= .19:
@@ -392,6 +413,7 @@ class CoastlineVisualNavigator:
     def _look_for_sea(self, obs, now: float, limit: int):
         """只在失去海面时调用。跨巡逻节点累计转镜，避免反复从头开始。"""
         self._returning = True
+        self._slide_until = 0.
         self._recent_shore = None
         self._slope = 0.
         self._water_streak = 0
@@ -451,23 +473,55 @@ class CoastlineVisualNavigator:
             recent = self._recent_shore = (now, y)
         falling = recent[1] - y >= .045
         bend = self._receding(obs)
-        ahead = obs.coast_y_right if self.direction == "clockwise" else obs.coast_y_left
-        # 行进侧岸线已内凹贴近脚边（如 V 形草地浅湾 R>=0.52）且海面充足时，角色已顶在空气墙边，不应再按 W 往前硬顶
-        cove_pinned = (ahead is not None and ahead >= .52 and y >= .35 and obs.water_ratio >= .38)
-        if y >= self._NEAR or cove_pinned:
+        right = self.direction == "clockwise"
+        ahead = obs.coast_y_right if right else obs.coast_y_left
+        behind = obs.coast_y_left if right else obs.coast_y_right
+        # 1) 行进侧岸线已内凹贴近脚边（V 形凹湾），或近岸大浪单帧退潮但侧边浪线仍贴脚时，绝不按 W 往前硬凑
+        cove_pinned = (ahead is not None and ahead >= .48 and y >= .32 and obs.water_ratio >= .32)
+        nearshore_wave_hold = (
+            obs.water_ratio >= .36
+            and y >= .32
+            and max(obs.coast_y_left or 0., obs.coast_y_right or 0.) >= .47
+        )
+        # 2) 凹形海滩尽头草地/蘑菇岬角挡住行进侧 (ahead is None) 而水体偏在身后侧时，应原地快转镜头贴湾，绝不按 W 冲上草地
+        concave_headland = (
+            ahead is None
+            and obs.water_ratio >= .10
+            and ((behind is not None and behind >= .34) or (right and offset < -.08) or (not right and offset > .08))
+        )
+        if y >= self._NEAR or cove_pinned or nearshore_wave_hold:
             self._returning = False
             self._last_approach = None
             self._slide_until = 0.
-        elif y < self._FAR or falling or bend:
+        elif (y < self._FAR or falling) and not concave_headland:
+            # 注意：行进侧弯岸后退 (bend) 只需停横移转镜贴湾 (FACE_SEA)，绝不能把角色切进 RETURN_SEA 按 W 空顶空气墙！
             self._returning = True
+        elif concave_headland:
+            self._returning = False
+
         turn = self._slope
-        if abs(offset) > (.08 if self._returning else .14):
-            turn = offset * 150
+        if abs(offset) > (.08 if self._returning else .12):
+            turn = offset * 155
+        elif not self._returning and bend:
+            cove_turn = (-16.0 if right else 16.0) + offset * 130.0
+            turn = min(turn, cove_turn) if right else max(turn, cove_turn)
+        elif not self._returning and cove_pinned and ((right and offset > .05) or (not right and offset < -.05)):
+            inward_turn = (15.0 if right else -15.0) + offset * 135.0
+            turn = max(turn, inward_turn) if right else min(turn, inward_turn)
+
+        hard_face = abs(offset) > (.155 if self._returning else .185) or abs(turn) > 30
+        cove_face = not self._returning and (
+            (bend and y < .47)
+            or (cove_pinned and (abs(offset) > .105 or abs(turn) > 13))
+            or (concave_headland and ((right and offset < -.04) or (not right and offset > .04)))
+        )
         dx = 0
-        if abs(turn) > 4 and now - self._last_turn >= .115:
-            dx = round(max(-limit, min(limit, turn * self.cfg.yaw_px_per_deg * 1.15)))
+        turn_interval = .065 if (hard_face or cove_face) and not self._returning else .115
+        turn_cap = round(limit * 1.35) if (hard_face or cove_face) and not self._returning else limit
+        if abs(turn) > 4 and now - self._last_turn >= turn_interval:
+            dx = round(max(-turn_cap, min(turn_cap, turn * self.cfg.yaw_px_per_deg * 1.2)))
             self._last_turn = now
-        if abs(offset) > (.155 if self._returning else .195) or abs(turn) > 32:
+        if hard_face:
             return "FACE_SEA", dx, False, None
         if y > .59 or obs.water_ratio > .77:
             if now < self._back_allowed:
@@ -476,7 +530,7 @@ class CoastlineVisualNavigator:
             return "STEP_LAND", dx, False, self.cfg.move_back_key
         if self._returning:
             return "RETURN_SEA", dx, False, self.cfg.move_forward_key
-        if bend and y < .46 and abs(turn) > 7 and abs(offset) < .14:
+        if cove_face:
             return "FACE_SEA", dx, False, None
         if obs.water_ratio < .30 or bend or falling or y < .415:
             return "COAST_SLIDE", dx, True, None
@@ -531,7 +585,7 @@ class CoastlineVisualNavigator:
                                 return False
                             continue
                         pier_streak = 0
-                        if not self._turn_back(bridge=True):
+                        if not self._turn_back(bridge=True, view=view):
                             return False
                         strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
                         continue
@@ -707,7 +761,7 @@ class CoastlineVisualNavigator:
                             self._anchor_time = now
                             if self._smooth_run_since is None:
                                 self._smooth_run_since = now
-                            elif now - self._smooth_run_since >= 3.0:
+                            elif now - self._smooth_run_since >= 4.0 and now - self._last_unstuck_time >= 14.0:
                                 self._unstuck_level = 0
                     stalled_sim = self._check_stalled_progress(frame, obs, now, moving_any)
                     if stalled_sim is not None:

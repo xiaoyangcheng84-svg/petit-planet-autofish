@@ -76,18 +76,31 @@ def _lit_ramp(b: np.ndarray, g: np.ndarray, r: np.ndarray, hue: np.ndarray) -> t
     return None
 
 
-def _dock_visible(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> bool:
-    """木平台边缘和下方海水，或沿同一条边排列的蓝色浮筒。左右两侧都看。"""
+def _dock_visible(
+    h: np.ndarray,
+    s: np.ndarray,
+    v: np.ndarray,
+    b_ch: np.ndarray,
+    g_ch: np.ndarray,
+    r_ch: np.ndarray,
+) -> bool:
+    """木平台边缘和下方海水，或沿同一条边排列的蓝色浮筒。
+    严格排除：夜空天际线（偏蓝且横贯画面）、海面白月光反光（高V低S偏冷）与灰蓝礁石。
+    """
     sea = (h >= 87) & (h <= 104) & (s >= 140) & (v >= 65)
-    wood = (v >= 40) & (v < 208) & ((s < 103) | ((h < 25) & (s < 165)))
-    # 从木板向下找紧邻的水带。忽略顶栏、近岸沙地和中央人物。
+    # 真实木平台：白天/亮灯暖木色 (R-B>=18, R>=G+6) 或夜间暖灰紫木板 (V∈[46,148], S∈[16,95], R>=B-6 且 R>=G-6)
+    warm_wood = (h < 26) & (s >= 55) & (s < 180) & (v >= 55) & (v < 208) & ((r_ch - b_ch) >= 18) & ((r_ch - g_ch) >= 6)
+    night_wood = (v >= 46) & (v <= 148) & (s >= 16) & (s < 96) & ((r_ch - b_ch) >= -6) & ((r_ch - g_ch) >= -6)
+    wood = warm_wood | night_wood
+    # 从木板向下找紧邻的水带。忽略顶栏、天际线顶部、近岸沙地和中央人物。
     upper = cv2.blur(wood.astype(np.float32), (9, 14))
     lower = cv2.blur(sea.astype(np.float32), (9, 14))
     border = ((upper[29:159] > .57) & (lower[48:178] > .46)).astype(np.uint8)
     border[86:, 203:277] = 0
     border = cv2.morphologyEx(border, cv2.MORPH_OPEN, np.ones((3,3),np.uint8))
     for x,y,w,z,area in cv2.connectedComponentsWithStats(border)[2][1:]:
-        if w >= 40 and z < 1.65*w and area >= 4*w:
+        # 浮码头是有界平台（40<=w<=310），横贯画面的天空/海天交界线宽度 >310 且贴顶，必须排除
+        if 40 <= w <= 310 and z < 1.65*w and area >= 4*w:
             return True
     # 侧面有浮筒时木板与海水之间存在间隔，要求至少两块且上下材质吻合。
     blocks = ((h >= 102) & (h <= 123) & (v >= 18) & (v < 166)
@@ -133,7 +146,8 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     exit_side = _front_rail_exit(b_ch, g_ch, r_ch) if grass < .12 and sand >= .22 else 0
     if not right:
         exit_side = -exit_side
-    dock = _dock_visible(h, s, v)
+    # 木码头只存在于沙滩海岸，草地海岸绝不把海面反光/远岸礁石/夜空误判成浮码头
+    dock = _dock_visible(h, s, v, b_ch, g_ch, r_ch) if (grass < .18 and sand >= .18) else False
     empty = PierView(0., 0., sand, grass, False, sea, exit_side, dock)
     if sand >= .24 and grass < .12 and (tracking or sea > .009):
         lit = _lit_ramp(b_ch, g_ch, r_ch, h)
