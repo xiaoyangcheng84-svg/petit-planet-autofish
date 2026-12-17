@@ -39,6 +39,7 @@ class TestCoastGuard(unittest.TestCase):
         self.ctx.is_stopped.return_value = False
         self.ctx.wait_interruptible.return_value = True
         self.ctx.stats = FishingStats()
+        self.ctx.fish_detector.extract_coastline.return_value = shore()
         self.ctx.input = MockInputController()
         self.nav = CoastlineVisualNavigator(self.ctx)
 
@@ -70,8 +71,42 @@ class TestCoastGuard(unittest.TestCase):
             self.assertEqual(command(t+.60), (False, None))
         self.assertEqual(command(3.7), (True, None))
         self.assertEqual(command(3.9, ratio=.04), (False, None))
-        self.assertEqual(command(4.6), (True, None))
+        self.assertEqual(command(4.6), (False, None))  # 短移已到期，浪花后先复核
         self.assertEqual(command(6.), (False, 'w'))
+
+    def test_normal_strafe_brakes_until_close_enough_to_cast(self):
+        for direction in ("clockwise", "ccw"):
+            nav = CoastlineVisualNavigator(self.ctx, direction)
+            self.assertEqual(nav.coast_controls(shore(.43, .40), 1.)[0], "COAST_RUN")
+            for t, y in [(1.25,.38), (1.46,.33), (1.8,.30), (2.,.32), (2.3,.36)]:
+                obs = shore(y, .27)
+                self.assertFalse(nav.coast_controls(obs, t)[2])
+                self.assertFalse(nav.can_lock_fish(obs))
+            self.assertEqual(nav.coast_controls(shore(.36, .27), 2.65)[3], "w")
+            self.assertTrue(nav.coast_controls(shore(.41, .33), 2.9)[2])
+            self.assertTrue(nav.can_lock_fish(shore(.41, .33)))
+
+    def test_receding_bend_depends_on_patrol_direction(self):
+        obs = shore(.39, .33)
+        obs.coast_y_left, obs.coast_y_right = .44, .27
+        self.assertFalse(self.nav.coast_controls(obs, 1.)[2])
+        self.assertTrue(CoastlineVisualNavigator(self.ctx, "ccw").coast_controls(obs, 1.)[2])
+
+    def test_short_slide_cancels_when_distance_increases(self):
+        for t in (1., 1.6, 2.4, 3.0, 3.8):
+            result = self.nav.coast_controls(shore(.31, .22), t)
+        self.assertTrue(result[2])
+        self.assertFalse(self.nav.coast_controls(shore(.27, .22), 3.95)[2])
+
+    def test_bend_near_water_on_edges_does_not_hide_distant_center(self):
+        from petit_fish.core.types import PixelRect
+        from petit_fish.vision.fish_shadow import FishShadowDetector
+        water = np.zeros((300,480), np.uint8)
+        water[:154] = 255
+        water[82:,170:329] = 0
+        obs = FishShadowDetector._coast_geometry(water, PixelRect(0,0,480,300), Frame(ramp()))
+        self.assertLess(obs.coast_y_center_norm, .30)
+        self.assertFalse(self.nav.can_lock_fish(obs))
 
     def test_slow_frame_forces_release_and_new_key_is_safe(self):
         released = threading.Event()

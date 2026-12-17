@@ -37,6 +37,8 @@ class CoastlineObservation:
     coast_slope_deg: float
     water_mask: np.ndarray | None = None
     roi_offset: PixelRect | None = None
+    coast_y_left: float | None = None
+    coast_y_right: float | None = None
 
 
 def _segment_sunset_rippled_sea(
@@ -352,16 +354,27 @@ class FishShadowDetector:
         xs_sample: list[float] = []
         ys_sample: list[float] = []
         step = max(4, w // 48)
+        left, middle, right = [], [], []
         for col in range(0, w, step):
-            # 玩家遮罩的底边不是海岸，拟合时排除人物所在的窄带。
-            if .425 < (offset.x+col)/work_frame.width < .575:
+            col_ys = np.flatnonzero(water[:, col])
+            if col_ys.size <= 8:
                 continue
-            col_ys = np.nonzero(water[:, col])[0]
-            if col_ys.size > 8:
-                y_bot = int(col_ys.max())
-                if y_bot < h - 4:
-                    xs_sample.append(float(col))
-                    ys_sample.append(float(y_bot))
+            y_bot = int(col_ys[-1])
+            x = (offset.x + col) / work_frame.width
+            y = (offset.y + y_bot) / work_frame.height
+            # 弯岸处，屏幕两边的近水会把直线拟合拉到人物脚下。
+            # 在人物遮罩上方直接测中心距离，两侧各取一段用于沿行进方向预判。
+            if .425 < x < .575:
+                if y < .415 and y_bot < h - 4:
+                    middle.append(y)
+                continue
+            if .24 <= x <= .40:
+                left.append(y)
+            elif .60 <= x <= .76:
+                right.append(y)
+            if y_bot < h - 4:
+                xs_sample.append(float(col))
+                ys_sample.append(float(y_bot))
 
         slope_deg = 0.0
         coast_y_norm = (offset.y + h)/work_frame.height if ratio > .55 else cy_norm
@@ -377,6 +390,10 @@ class FishShadowDetector:
             center_y_local = float(a * np.clip(w/2, vx.min(), vx.max()) + b)
             coast_y_norm = (offset.y + center_y_local) / float(max(1, work_frame.height))
 
+        # 中央至少四列同时看到较远的岸线，单列浪花缺口不改变距离。
+        if len(middle) >= 4 and np.ptp(middle) < .10:
+            coast_y_norm = min(coast_y_norm, float(np.median(middle)))
+
         return CoastlineObservation(
             has_water=True,
             water_ratio=round(ratio, 4),
@@ -385,6 +402,8 @@ class FishShadowDetector:
             coast_slope_deg=round(slope_deg, 2),
             water_mask=water,
             roi_offset=offset,
+            coast_y_left=round(float(np.median(left)), 3) if len(left) >= 3 else None,
+            coast_y_right=round(float(np.median(right)), 3) if len(right) >= 3 else None,
         )
 
     @staticmethod

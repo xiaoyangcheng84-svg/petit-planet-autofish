@@ -15,6 +15,7 @@ from petit_fish.core.events import EventBus
 from petit_fish.core.logger import DebugFrameArchiver
 from petit_fish.core.types import (
     FishShadowCandidate,
+    FishingMode,
     FishingStats,
     Frame,
     OverlayBox,
@@ -242,6 +243,11 @@ class FishShadowRecognizer(CustomRecognition):
             target = context.target_fish = locked[1]
             return RecognitionResult(True, target.confidence, target.box, "PatrolLock", {"best": target})
         res = live.scan_ready(context, frame) if context.is_live else context.fish_detector.detect(frame)
+        if (context.is_live and context.config.mode == FishingMode.PATROL and res.hit
+                and not context.coastline_navigator.can_lock_fish(context.fish_detector.extract_coastline(frame))):
+            self._streak, self._last_pt = 0, None
+            context.target_fish = None
+            return RecognitionResult(False, algorithm="ApproachShore")
         req = max(1, context.config.fish_shadow.confirm_frames)
         # 单元测试或单帧确认模式直接放行
         if not res.hit or res.box is None:

@@ -194,7 +194,7 @@ class TestLive(unittest.TestCase):
         self.assertEqual(sample(1., .27, .08, .33)[0], "FACE_SEA")
         self.assertEqual(sample(2., .44, .06, .24)[2:], (False, "w"))
         self.assertEqual(sample(2.25, .49, .28, .28)[2:], (False, "w"))
-        self.assertEqual(sample(3., .49, .28, .34)[2:], (True, None))
+        self.assertEqual(sample(3., .49, .28, .34)[2:], (False, None))
         self.assertEqual(sample(4., .51, .39, .43)[2:], (True, None))
 
     def test_shallows_with_waves_do_not_keep_walking_forward(self):
@@ -203,8 +203,8 @@ class TestLive(unittest.TestCase):
             return nav.coast_controls(CoastlineObservation(ratio>.04, ratio,(x,.22),.284,-1.), t)
         self.assertEqual(sample(1., .24)[0], "RETURN_SEA")
         self.assertEqual(sample(1.45, .22)[0], "RETURN_SEA")
-        self.assertEqual(sample(1.96, .23), ("COAST_SLIDE", 0, True, None))
-        self.assertEqual(sample(2.16, .22)[0], "COAST_SLIDE")
+        self.assertEqual(sample(1.96, .23), ("CHECK_SEA", 0, False, None))
+        self.assertEqual(sample(2.16, .22)[0], "CHECK_SEA")
         self.assertEqual(sample(2.29, .09)[2:], (False, None))
         self.assertEqual(sample(2.32, .09)[2:], (False, "w"))
         self.assertEqual(sample(2.46, 0.)[2:], (False, None))

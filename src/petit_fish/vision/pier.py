@@ -71,17 +71,24 @@ def inspect_pier(image: np.ndarray, right: bool) -> PierView:
     for x, y, u, z in lines.reshape(-1, 4):
         if u-x < 32 or abs(int(z-y)) > .9*(u-x) or (x+u)/2 < 240:
             continue
-        candidates.append((float(np.degrees(np.arctan2(float(z-y), float(u-x)))), (y+z)/2.))
+        candidates.append((float(np.degrees(np.arctan2(float(z-y), float(u-x)))), (y+z)/2., x, u))
     if len(candidates) < 4:
         return empty
     # 多根近似平行的板缝分布在不同高度，防止同一条高亮边缘重复投票。
-    angles, centers = np.asarray(candidates).T
+    angles, centers, starts, ends = np.asarray(candidates).T
     mode = max(angles, key=lambda a: np.count_nonzero(abs(angles-a) < 6))
     good = abs(angles-mode) < 7
     levels = centers[good]
     if len(levels) < 4 or np.ptp(levels) < 34 or len(np.unique(np.rint(levels/10))) < 3:
         return empty
-    if night and (len(levels) < 5 or np.ptp(levels) < 58):
-        return empty
+    if night:
+        # 夜间湿沙的反光边缘常被切成多段平行线。真正的板缝沿同一列连续排列，
+        # 不会只挤在一条浪边、再由下方一根阴影线撑大跨度。
+        for col in range(260, 437, 10):
+            rows = centers[good & (starts <= col) & (ends >= col)]
+            if len(rows) >= 5 and np.ptp(rows) >= 58 and len(np.unique(np.rint(rows/12))) >= 5:
+                break
+        else:
+            return empty
     angle = float(np.median(angles[good])) * (1 if right else -1)
     return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea)
