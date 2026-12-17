@@ -135,29 +135,6 @@ class TestCoastGuard(unittest.TestCase):
         cv2.line(im, (307,140), (408,140), (65,85,119), 2)
         self.assertFalse(inspect_pier(im,True).visible)
 
-    def test_interrupted_bypass_does_not_keep_walking(self):
-        f = Frame(ramp())
-        self.ctx.grab_frame.side_effect = [f, None]
-        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
-            self.assertFalse(self.nav._bypass_pier(inspect_pier(f.image,True)))
-        self.assertFalse(self.ctx.input._pressed_keys)
-        self.assertEqual([e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down'], ['s'])
-
-    def test_partial_view_of_deck_rechecks_during_crossing(self):
-        # 实机先看到上层码头，横移两步才看清贴近角色的栏杆。
-        def ramp_at(bottom):
-            return PierView(-4., bottom, .88, 0., bool(bottom), .032)
-        sequence = [.64, .47, .45, .93, .82, .60, .43] + [0.]*10
-        self.ctx.grab_frame.return_value = Frame(ramp())
-        self.ctx.fish_detector.extract_coastline.return_value = shore()
-        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
-                patch("petit_fish.navigation.coastline.inspect_pier", side_effect=list(map(ramp_at, sequence))):
-            self.assertTrue(self.nav._bypass_pier(ramp_at(.64)))
-        keys = [e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down']
-        self.assertEqual(keys, list("sddsssdddddd"))
-        self.assertEqual(self.nav.direction, "clockwise")
-        self.assertFalse(self.ctx.input._pressed_keys)
-
     def test_side_rail_needs_lights_and_blue_board(self):
         img = np.full((300,480,3), (65,43,71), np.uint8)
         for x, y in [(69,174),(141,148),(211,123)]:
@@ -177,108 +154,59 @@ class TestCoastGuard(unittest.TestCase):
         self.assertTrue(self.nav._repeat_approach(f, 5.5, .26))
         self.assertFalse(self.nav._repeat_approach(f, 15., .26))
 
-    def test_rail_retreat_brakes_before_turn_and_blocks_reentry(self):
-        self.ctx.grab_frame.return_value = Frame(ramp())
+    def test_pier_reverses_in_both_directions_without_turn_or_retreat(self):
+        for start, expected, key in [("clockwise","ccw","a"),("ccw","clockwise","d")]:
+            for angle, bottom, rail in [(22.5,.61,0),(-31.,.72,1),(0.,0.,-1)]:
+                with self.subTest(start=start, rail=rail):
+                    self.ctx.input = MockInputController()
+                    self.ctx.is_live = True
+                    self.ctx.skip_fish_until = 0.
+                    self.ctx.grab_frame.side_effect = [Frame(ramp()), Frame(ramp()), None]
+                    nav = CoastlineVisualNavigator(self.ctx,start)
+                    view = PierView(angle,bottom,.65,0.,bool(bottom),.12,rail)
+                    with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
+                         patch("petit_fish.navigation.coastline.inspect_pier",return_value=view), \
+                         patch.object(self.ctx.input,"move_relative") as turn:
+                        nav.patrol_step_until_fish()
+                    turn.assert_not_called()
+                    self.assertEqual(nav.direction, expected)
+                    self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], [key])
+                    self.assertFalse(self.ctx.input._pressed_keys)
+                    self.assertEqual(self.ctx.stats.current_state, "PIER_RETURN")
+
+    def test_bridge_remains_latched_until_clear(self):
         self.ctx.skip_fish_until = 0.
-        self.ctx.fish_detector.extract_coastline.return_value = shore(.42, .36)
-        wall = PierView(0., 0., .41, 0., False, .09, -1)
-        clear = PierView(0., 0., .55, 0., False, .21)
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=[wall,clear,clear]):
-            self.assertTrue(self.nav._leave_corner(wall))
-        self.assertEqual(self.nav.direction, "ccw")
-        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],list("ssa"))
+        self.nav._turn_back(bridge=True)
+        t = self.nav._pier_cooldown
+        wall = PierView(0.,0.,.56,0.,False,.05,1)
+        clear = PierView(0.,0.,.7,0.,False,.20)
+        for dt,view in [(-2.,clear),(-1.,wall),(1.,wall),(2.,clear),(2.3,wall),(3.,clear),(4.,clear)]:
+            self.assertFalse(self.nav._bridge_pending(view,t+dt,False))
+        self.assertTrue(self.nav._bridge_pending(wall,t+4.2,False))
+
+    def test_single_frame_and_interruption_never_commit_turn(self):
+        self.ctx.is_live = True
+        view = PierView(-10.,.76,.7,0.,True,.12)
+        self.ctx.grab_frame.side_effect = [Frame(ramp()),None]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier",return_value=view):
+            self.nav.patrol_step_until_fish()
+        self.assertEqual(self.nav.direction, "clockwise")
+        self.assertFalse(any(e[1]=="key_down" for e in self.ctx.input.events))
+        self.ctx.skip_fish_until = 0.
+        self.ctx.wait_interruptible.return_value = False
+        self.assertFalse(self.nav._turn_back(bridge=True))
+        self.assertFalse(self.ctx.input._pressed_keys)
+
+    def test_bridge_resets_approach_and_sprint(self):
+        self.ctx.skip_fish_until = 0.
+        self.ctx.input.key_down("shift")
+        self.ctx.input.key_down("w")
+        self.nav._turn_back(bridge=True)
         self.assertFalse(self.ctx.input._pressed_keys)
         self.assertEqual(self.nav.coast_controls(shore(.27),self.nav._forward_allowed-.3)[2:],(False,None))
-
-    def test_rail_retreat_stops_if_hud_is_lost(self):
-        self.ctx.grab_frame.return_value = None
-        self.assertFalse(self.nav._leave_corner(PierView(0.,0.,.45,0.,False,.08,1)))
-        self.assertFalse(self.ctx.input._pressed_keys)
-        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],["s"])
-
-    def test_pier_uses_measured_progress_beyond_four_back_steps(self):
-        # 19:59:18 的前五次实测值。后续模拟桥口遮住海面，跨过后桥出现在另一侧。
-        for direction, key in (("clockwise", "d"), ("ccw", "a")):
-            nav = CoastlineVisualNavigator(self.ctx, direction)
-            self.ctx.input = MockInputController()
-            self.ctx.grab_frame.return_value = Frame(ramp())
-            lost = shore(.5, 0.)
-            self.ctx.fish_detector.extract_coastline.side_effect = [lost]*4 + [shore()]
-            steps = iter([.88, .86, .80, .70, .58, .46, 0., 0., 0., 0.])
-            def observe(image, right, **opts):
-                bottom = next(steps) if right == (direction == "clockwise") else .62
-                return PierView(1.5, bottom, .84, 0., bool(bottom), 0.)
-            with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
-                 patch("petit_fish.navigation.coastline.inspect_pier", side_effect=observe):
-                self.assertTrue(nav._bypass_pier(PierView(1.5,.88,.84,0.,True,.10)))
-            keys = [e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down']
-            self.assertEqual(keys, list("sssss"+key*3+"w"))
-            self.assertEqual(nav.direction, direction)
-            self.assertFalse(self.ctx.input._pressed_keys)
-
-    def test_stalled_pier_reverses_once_without_pushing(self):
-        view = PierView(0., .81, .78, 0., True, .01)
-        self.ctx.grab_frame.return_value = Frame(ramp())
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",return_value=view):
-            self.assertTrue(self.nav._bypass_pier(view))
-        self.assertEqual(self.nav.direction,"ccw")
-        self.assertEqual([e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down'], list("ssa"))
-        self.assertFalse(self.ctx.input._pressed_keys)
-
-    def test_bad_turn_is_undone_before_leaving_pier(self):
-        view = PierView(-36.6, .64, .8, 0., True, .04)
-        lost = PierView(0., 0., .8, 0., False, .0)
-        self.ctx.grab_frame.return_value = Frame(ramp())
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=[lost,lost,view,view,lost,lost,view,view,lost,lost,view]), \
-             patch.object(self.ctx.input, "move_relative") as turn:
-            self.assertTrue(self.nav._bypass_pier(view, Frame(ramp())))
-        self.assertEqual([c.args[0] for c in turn.call_args_list], [-35,35]*3)
-        self.assertEqual(self.nav.direction, "ccw")
-        self.assertFalse(self.ctx.input._pressed_keys)
-
-    def test_lost_boards_at_logged_angle_recover_original_direction(self):
-        # 20:53:55 的入射角与下沿，后续模拟转镜时板缝丢失，退一步后重新出现。
-        initial = PierView(22.5, .61, .75, 0., True, .07)
-        lost = PierView(0., 0., .80, 0., False, .08)
-        aligned = PierView(5., .52, .78, 0., True, .10)
-        entrance = PierView(4., .41, .80, 0., True, .10)
-        sequence = [lost, lost, initial, aligned, entrance, lost, lost, lost, initial]
-        self.nav.direction = "ccw"
-        self.ctx.grab_frame.return_value = Frame(ramp())
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=sequence):
-            self.assertTrue(self.nav._bypass_pier(initial, Frame(ramp())))
-        self.assertEqual(self.nav.direction, "ccw")
-        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],list("ssaaa"))
-        self.assertFalse(self.ctx.input._pressed_keys)
-
-    def test_ramp_has_priority_over_rail(self):
-        view = PierView(2., .75, .75, 0., True, .12, -1)
-        self.ctx.is_live = True
-        self.ctx.grab_frame.side_effect = [Frame(ramp()), Frame(ramp()), None]
-        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",return_value=view), \
-             patch.object(self.nav, "_bypass_pier",return_value=True) as bypass, \
-             patch.object(self.nav, "_leave_corner") as escape:
-            self.nav.patrol_step_until_fish()
-        bypass.assert_called_once()
-        escape.assert_not_called()
-        self.assertEqual(self.nav.direction, "clockwise")
-
-    def test_rail_reacquires_entrance_before_reversing(self):
-        wall = PierView(0., 0., .52, 0., False, .06, -1)
-        entry = PierView(3., .64, .70, 0., True, .13)
-        f = Frame(ramp())
-        self.ctx.grab_frame.return_value = f
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-             patch("petit_fish.navigation.coastline.inspect_pier",return_value=entry), \
-             patch.object(self.nav, "_bypass_pier",return_value=True) as bypass:
-            self.assertTrue(self.nav._leave_corner(wall))
-        bypass.assert_called_once_with(entry,f)
-        self.assertEqual(self.nav.direction,"clockwise")
+        self.assertFalse(self.nav._bridge_ahead(PierView(0.,.9,.28,.38,True,.05)))
+        self.assertFalse(self.nav._bridge_ahead(PierView(0.,.29,.84,0.,True,.24)))
 
     def test_lamps_and_blue_post_recover_occluded_planks(self):
         img = np.full((300,480,3), (65,43,71),np.uint8)
@@ -314,11 +242,3 @@ class TestCoastGuard(unittest.TestCase):
             self.nav.coast_controls(shore(.5, 0.), 1.+i*.25)
             self.nav._check_sweep(start if i in (0,8) else 255-start)
         self.assertEqual(self.nav.coast_controls(shore(.5, 0.), 4.), ("WAIT_SEA", 0, False, None))
-
-    def test_no_retreat_onto_grass(self):
-        view = PierView(0., .9, .28, .38, True, .05)
-        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
-                patch("petit_fish.navigation.coastline.inspect_pier",return_value=view):
-            self.assertTrue(self.nav._bypass_pier(view))
-        self.assertFalse(any(e[1]=='key_down' for e in self.ctx.input.events))
-        self.assertEqual(self.nav.direction, 'ccw')

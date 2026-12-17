@@ -2,7 +2,7 @@
 1. 面海切线海岸线自动巡航寻路（CoastlineVisualNavigator）：
    - 面朝海面扫鱼，按岸线斜率转镜，使用左右横移和前后微调控制离岸距离。
    - 首次发现鱼影时制动，复核通过后才锁定。
-   - 内置帧差视觉停滞检测，遇到礁石/码头栏杆/树墙卡住时短步绕障并复核海面；
+   - 内置帧差视觉停滞检测，遇桥直接折返，遇到礁石或树墙时短步绕障并复核海面；
 2. 大地图瞬时校位器（WorldMapPeekLocalizer）：匹配远航星全岛拼接底图获取全局坐标。
 """
 
@@ -48,6 +48,8 @@ class CoastlineVisualNavigator:
         self._last_approach: tuple[float, float, int] | None = None
         self._slide_until = 0.
         self._pier_cooldown = 0.
+        self._pier_latched = False
+        self._pier_clear_since: float | None = None
         self._push_history: list[tuple[float, float, np.ndarray]] = []
         self._recent_shore: tuple[float, float] | None = None
         self._slide_start_y = 0.
@@ -188,261 +190,57 @@ class CoastlineVisualNavigator:
         self._push_history = recent[-4:] + [(now, y, sig)]
         return matches >= 2
 
-    def _leave_corner(self, view: PierView) -> bool:
-        """栏杆与平台交角里先退出凹角，再转向远离栏杆的一侧。"""
+    @staticmethod
+    def _bridge_ahead(view: PierView, tracking: bool = False) -> bool:
+        if view.grass >= .12 or view.sand < .22:
+            return False
+        return bool(view.rail_exit or (view.visible and view.bottom >= .46
+                                       and (view.sea > .009 or tracking)))
+
+    def _bridge_pending(self, view: PierView, now: float, tracking: bool) -> bool:
+        """同一座桥只折返一次。桥离开视野一段时间后才重新允许触发。"""
+        seen = self._bridge_ahead(view, tracking or self._pier_latched)
+        if self._pier_latched:
+            if seen:
+                self._pier_clear_since = None
+            elif self._pier_clear_since is None:
+                self._pier_clear_since = now
+            elif now - self._pier_clear_since >= .75 and now >= self._pier_cooldown:
+                self._pier_latched = False
+            return False
+        return seen and now >= self._pier_cooldown
+
+    def _turn_back(self, *, bridge: bool) -> bool:
+        """保持面海镜头，只反转沿岸移动方向。松开上一段的前进和冲刺键。"""
         self._release_keys()
         self._reset_motion()
+        if self.context.is_stopped():
+            return False
         self._push_history.clear()
-        self._last_approach = self._recent_shore = None
+        self._last_approach = self._recent_shore = self._smooth_run_since = None
         self._slide_until = self._slope = 0.
-        self._returning = True
-        self._seek_steps = self._water_streak = 0
+        self._returning = False
+        self._seek_steps = self._water_streak = self._unstuck_level = 0
         self._seek_origin = None
         self._left_origin = False
-        rail = view.rail_exit
-        sign = rail or (-1 if self.direction == "clockwise" else 1)
-        original_right = self.direction == "clockwise"
-        self._last_sea_side = sign
-        side = self.cfg.move_right_key if sign > 0 else self.cfg.move_left_key
-        self.context.character_facing = "unknown"
-        self._last_status = self.context.stats.current_state = "LEAVE_CORNER"
-        self.context.stats.unstuck_recoveries += 1
-        self.context.publish_state()
-        logger.info("退出夹角 原因=%s 离开方向=%s", "近侧桥栏" if view.rail_exit else "短步反复回到原位", side)
-
-        def probe():
-            if not self.context.wait_interruptible(.13) or self.context.is_stopped():
-                return None
-            frame = self.context.grab_frame()
-            if frame is None or classify_hud(frame) != Hud.READY:
-                return None
-            return frame
-
-        def resume_bypass(ramp: PierView, frame: Frame) -> bool:
-            logger.info("退出夹角后重新看清桥口，恢复原方向绕行")
-            ok = self._bypass_pier(ramp, frame)
-            self._pier_cooldown = time.perf_counter() + 5.
-            return ok
-
-        # 镜头朝向角落时斜走会撞上另一面墙，先单独松开前进并后退。
-        for _ in range(2 if view.rail_exit else 1):
-            if view.grass >= .12 or view.sand < .22:
-                break
-            if self.context.is_stopped() or not self._hold_keys([self.cfg.move_back_key], .34, with_sprint=False):
-                return False
-            f = probe()
-            if f is None:
-                return False
-            view = inspect_pier(f.image, original_right, tracking=True)
-            if view.visible and view.bottom >= .46 and view.sand >= .24 and view.grass < .12:
-                return resume_bypass(view, f)
-            if not view.rail_exit:
-                break
-
-        # 只有已确认的桥边才作较大角度的转向。逐步复核，绝不沿旧方向继续按 W。
-        for _ in range(5 if rail else 1):
-            if self.context.is_stopped():
-                return False
-            self.context.input.move_relative(sign * min(76, self.cfg.max_turn_dx_per_step), 0)
-            f = probe()
-            if f is None:
-                return False
-            view = inspect_pier(f.image, original_right, tracking=True)
-            if view.visible and view.bottom >= .46 and view.sand >= .24 and view.grass < .12:
-                return resume_bypass(view, f)
-            obs = self.context.fish_detector.extract_coastline(f)
-            if not view.rail_exit and obs.has_water and obs.water_ratio >= .18 and abs(obs.water_center_norm[0]-.53) < .17:
-                break
-        # 仅在无法从原方向识别入口时才改道。
-        self.direction = "clockwise" if sign > 0 else "ccw"
-        if (not view.rail_exit and not view.visible and view.grass < .12 and view.sand >= .34
-                and obs.has_water and obs.water_ratio >= .08 and not self.context.is_stopped()):
-            if not self._hold_keys([side], .32, with_sprint=False):
-                return False
-        now = time.perf_counter()
-        self._forward_allowed = max(self._forward_allowed, now + 1.1)
-        self._pier_cooldown = now + 1.2
-        self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.1)
-        logger.info("退出夹角复核 栏杆=%s 海面=%.0f%%", bool(view.rail_exit), obs.water_ratio*100)
-        return True
-
-    def _bypass_pier(self, view: PierView, frame: Frame | None = None) -> bool:
-        """坡道位于横移方向时，沿栏杆退到沙滩入口、横穿，再靠近水线。"""
-        self._release_keys()
-        self._reset_motion()
-        self._smooth_run_since = None
-        self._slope = 0.
-        self._returning = True
-        self._recent_shore = self._last_approach = None
-        self._slide_until = 0.
-        self.context.character_facing = "unknown"
-        right = self.direction == "clockwise"
-        side = self.cfg.move_right_key if right else self.cfg.move_left_key
-        self.context.stats.current_state = "BYPASS_PIER"
-        self.context.stats.unstuck_recoveries += 1
-        self.context.publish_state()
-        self._push_history.clear()
-        self._last_status = "BYPASS_PIER"
-        logger.info("栈桥绕行开始 方向=%s 板缝角度=%.1f 下沿=%.2f", side, view.angle, view.bottom)
-
-        def probe() -> Frame | None:
-            if self.context.is_stopped() or not self.context.wait_interruptible(.135):
-                return None
-            frame = self.context.grab_frame()
-            if frame is None or classify_hud(frame) != Hud.READY:
-                return None
-            return frame
-
-        def walk(key: str, duration: float) -> Frame | None:
-            if self.context.is_stopped() or not self._hold_keys([key], duration, with_sprint=False):
-                return None
-            return probe()
-
-        # 桥板遮住海面时以沙地和板缝为参照。镜头不再跟随跳动的水域重心。
-        away = self.cfg.move_left_key if right else self.cfg.move_right_key
-        self._seek_steps = self._water_streak = 0
-        self._seek_origin = None
-        self._left_origin = False
-        self._last_sea_side = -1 if right else 1
-
-        def reverse(reason: str) -> bool:
-            self.direction = "ccw" if right else "clockwise"
-            logger.info("栈桥折返 %s，沿原岸向 %s 离开", reason, away)
-            # 不在栏杆旁接着向前顶。只在有足够沙地时，向刚才来路侧移一步。
-            if view.grass < .12 and view.sand >= .38:
-                return self._hold_keys([away], .30, with_sprint=False)
-            return True
-
-        def sandy(v: PierView) -> bool:
-            return v.grass < .12 and v.sand >= .24
-
-        # 首次动作前已连续两帧确认，避免第三次检测偶尔丢失就直接返回巡逻。
-        if frame is None:
-            frame = probe()
-            if frame is None:
-                return False
-            view = inspect_pier(frame.image, right, tracking=True)
-        if not sandy(view) or not view.visible:
-            return reverse("入口不可见")
-        # 先小幅试转，偶尔看不清板缝时复核一次。角度不可靠时退到沙地
-        # 扩大视野，再小步对齐；不能因单帧丢桥就把巡逻方向永久反转。
-        backed = crossed = sideways = stagnant = 0
-        retries = 0
-        for i in range(8):
-            if not sandy(view):
-                return reverse("已到沙地边缘")
-            if view.visible and abs(view.angle) <= 9:
-                break
-            if not view.visible:
-                break
-            limit = min(35 if i == 0 or retries else 90, self.cfg.max_turn_dx_per_step)
-            dx = round(np.clip(view.angle * self.cfg.yaw_px_per_deg * 1.7, -limit, limit))
-            self.context.input.move_relative(dx, 0)
-            frame = probe()
-            if frame is None:
-                return False
-            aligned = inspect_pier(frame.image, right, tracking=True)
-            if not aligned.visible or abs(aligned.angle) > abs(view.angle) + 4:
-                frame = probe()
-                if frame is None:
-                    return False
-                aligned = inspect_pier(frame.image, right, tracking=True)
-            if aligned.visible and abs(aligned.angle) <= abs(view.angle) + 4:
-                view = aligned
-                continue
-            self.context.input.move_relative(-dx, 0)
-            frame = probe()
-            if frame is None:
-                return False
-            view = inspect_pier(frame.image, right, tracking=True)
-            if view.visible and abs(view.angle) <= 16:
-                break
-            if not sandy(view) or view.sand < .35 or retries >= 2:
-                return reverse("无法重新定位坡道")
-            logger.info("桥口转镜受限，退一步重新定位，保持方向=%s", side)
-            frame = walk(self.cfg.move_back_key, .26)
-            if frame is None:
-                return False
-            backed += 1
-            retries += 1
-            view = inspect_pier(frame.image, right, tracking=True)
-            if not view.visible:
-                frame = probe()
-                if frame is None:
-                    return False
-                view = inspect_pier(frame.image, right, tracking=True)
-        if view.visible and abs(view.angle) > 16:
-            return reverse("多次对齐仍无法确认桥口")
-        if not view.visible and not (backed and sandy(view) and view.sand >= .45):
-            return reverse("退步后未找到桥口")
-
-        best_bottom = view.bottom
-        # 靠近入口时海面可能完全被挡，只有桥板确实在远离才允许继续后退。
-        while True:
-            if not sandy(view):
-                return reverse("已到沙地边缘")
-            if view.visible and view.bottom >= .49:
-                if crossed:
-                    best_bottom = view.bottom
-                    crossed = stagnant = 0
-                if backed >= 7 or stagnant >= 2 or abs(view.angle) > 16:
-                    return reverse("栏杆距离不再缩短")
-                frame = walk(self.cfg.move_back_key, .37 if view.bottom >= .65 else .22)
-                if frame is None:
-                    return False
-                backed += 1
-                view = inspect_pier(frame.image, right, tracking=True)
-                if not view.visible and best_bottom > .60:
-                    # 一帧漏检不代表已经走到桥头，原地再看一次。
-                    frame = probe()
-                    if frame is None:
-                        return False
-                    view = inspect_pier(frame.image, right, tracking=True)
-                if view.visible:
-                    if view.bottom > best_bottom + .10:
-                        return reverse("入口方向改变")
-                    if view.bottom < best_bottom - .035:
-                        best_bottom, stagnant = view.bottom, 0
-                    else:
-                        stagnant += 1
-                logger.info("栈桥入口复核 步数=%d 下沿=%.2f 沙地=%.0f%%", backed, view.bottom, view.sand*100)
-                continue
-
-            # 栏杆退至人物前方才横移。允许短暂遮挡，不能只凭计时判定越过桥口。
-            obs = self.context.fish_detector.extract_coastline(frame)
-            sea_ok = obs.has_water and obs.water_ratio >= .048
-            if crossed >= 3 and (not view.visible or view.bottom <= .46):
-                behind = inspect_pier(frame.image, not right, tracking=True)
-                if behind.visible or (crossed >= 6 and sea_ok):
-                    break
-            if view.sand < .34 or sideways >= 8:
-                return reverse("没有确认桥口另一侧")
-            if not sea_ok and not view.visible and view.sea < .009:
-                # 只允许在刚刚确认过的坡道前穿过很短的遮挡区。
-                if view.sand < .50 or crossed >= 3 or not backed:
-                    return reverse("桥板和水面同时丢失")
-            frame = walk(side, .40 if not view.visible and view.sand >= .50 else .30)
-            if frame is None:
-                return False
-            crossed += 1
-            sideways += 1
-            view = inspect_pier(frame.image, right, tracking=True)
-
-        # 桥已在身后，用不超过刚才退步的距离短步回到水边；海面重现后交回沿岸控制。
+        right = self.direction != "clockwise"
+        self.direction = "clockwise" if right else "ccw"
         self._last_sea_side = 1 if right else -1
-        self._unstuck_level = 0
-        for _ in range(min(backed, 3)):
-            if (obs.has_water and obs.water_ratio >= .048) or view.visible or not sandy(view):
-                break
-            frame = walk(self.cfg.move_forward_key, .20)
-            if frame is None:
-                return False
-            view = inspect_pier(frame.image, right, tracking=True)
-            obs = self.context.fish_detector.extract_coastline(frame)
-            self._forward_allowed = time.perf_counter() + self._REST_SEC
-        logger.info("栈桥绕行结束 后退=%d 横移=%d 海面=%.0f%% 岸线高度=%.2f",
-                    backed, sideways, obs.water_ratio*100, obs.coast_y_center_norm)
-        return True
+        side = self.cfg.move_right_key if right else self.cfg.move_left_key
+        self.context.character_facing = "right" if right else "left"
+        self._last_status = self.context.stats.current_state = "PIER_RETURN" if bridge else "BLOCKED_RETURN"
+        if bridge:
+            self._pier_latched = True
+            self._pier_clear_since = None
+        else:
+            self.context.stats.unstuck_recoveries += 1
+        self.context.publish_state()
+        logger.info("%s，沿原岸折返 %s", "遇到木桥" if bridge else "靠岸反复受阻", side)
+        now = time.perf_counter()
+        self._pier_cooldown = now + 3.
+        self._forward_allowed = max(self._forward_allowed, now + 1.25)
+        self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.25)
+        return self._hold_keys([side], .48, with_sprint=False)
 
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
     _FORWARD_SEC = .48
@@ -633,7 +431,6 @@ class CoastlineVisualNavigator:
         sprinting = False
         adjust_key: str | None = None
         pier_streak = 0
-        rail_side = 0
         fish_streak = 0
         last_fish_pt: tuple[int, int] | None = None
 
@@ -653,49 +450,27 @@ class CoastlineVisualNavigator:
                         logger.info("等待持竿主界面，地图或其他界面不操作")
                     return False
 
-                # 栈桥遮挡海面会造成水域重心跳动。先检查行进方向上连续出现的板缝。
+                # 木桥是巡逻终点。第一帧停步，第二帧确认后直接沿来路折返。
                 view = None
-                if self.context.is_live and now >= self._pier_cooldown:
+                if self.context.is_live:
                     view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
-                    # 护栏和坡道同时出现时优先绕行，只有看不清坡道才单独脱困。
-                    near_ramp = (view.visible and view.bottom > (.46 if view.rail_exit else .55)
-                                 and view.grass < .12 and view.sand >= .24
-                                 and (view.sea > .009 or pier_streak > 0 or view.rail_exit != 0))
-                    if view.rail_exit and not near_ramp:
-                        self._release_keys()
-                        self._reset_motion()
-                        moving_strafe = sprinting = False
-                        adjust_key = last_fish_pt = None
-                        fish_streak = pier_streak = 0
-                        if rail_side != view.rail_exit:
-                            rail_side = view.rail_exit
-                            if not self.context.wait_interruptible(.12):
-                                return False
-                            continue
-                        rail_side = 0
-                        if not self._leave_corner(view):
-                            return False
-                        strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
-                        continue
-                    rail_side = 0
-                    pier_streak = pier_streak + 1 if near_ramp else 0
-                    if pier_streak:
-                        # 第一帧就松键。继续横跑或转镜会使窄坡道在复核前移出画面。
+                    if self._bridge_pending(view, now, bool(pier_streak)):
                         self._release_keys()
                         self._reset_motion()
                         moving_strafe = sprinting = False
                         adjust_key = last_fish_pt = None
                         fish_streak = 0
-                        if pier_streak == 1:
+                        if not pier_streak:
+                            pier_streak = 1
                             if not self.context.wait_interruptible(.11):
                                 return False
                             continue
                         pier_streak = 0
-                        if not self._bypass_pier(view, frame):
+                        if not self._turn_back(bridge=True):
                             return False
-                        self._pier_cooldown = time.perf_counter() + 5.
                         strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
                         continue
+                    pier_streak = 0
 
                 # 0. 巡逻途中若检测到力气不足（右下角橙红告警 + Z 标），立刻停步按 Z 吃食物补体力
                 if (
@@ -768,13 +543,13 @@ class CoastlineVisualNavigator:
                 status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
                 if obs.has_water and obs.coast_y_center_norm >= self._NEAR:
                     self._push_history.clear()
-                elif (view is not None and want_adjust == self.cfg.move_forward_key and adjust_key is None
+                elif (view is not None and now >= self._pier_cooldown and want_adjust == self.cfg.move_forward_key and adjust_key is None
                       and view.sand >= .24 and view.grass < .12 and obs.water_ratio < .25
                       and self._repeat_approach(frame, now, obs.coast_y_center_norm)):
                     moving_strafe = sprinting = False
                     adjust_key = last_fish_pt = None
                     fish_streak = 0
-                    if not self._leave_corner(view):
+                    if not self._turn_back(bridge=False):
                         return False
                     strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
                     continue
