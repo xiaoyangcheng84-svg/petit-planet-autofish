@@ -260,3 +260,71 @@ class TestCoastGuard(unittest.TestCase):
             self.nav.coast_controls(shore(.5, 0.), 1.+i*.25)
             self.nav._check_sweep(start if i in (0,8) else 255-start)
         self.assertEqual(self.nav.coast_controls(shore(.5, 0.), 4.), ("WAIT_SEA", 0, False, None))
+
+    def test_intermittent_return_and_check_sea_loop_triggers_stalled_progress(self):
+        # 复现 23:43 草地凹湾 RETURN_SEA(0.48s) <-> CHECK_SEA(0.82s) 往复拉锯：
+        # 即使每次停顿或 5.5s 巡逻重启都会调用 _reset_motion()，跨停顿进度检测仍须在数秒内识别原地卡滞。
+        rng = np.random.default_rng(19)
+        cove = rng.integers(30, 210, (300, 480, 3), dtype=np.uint8)
+        f_same = Frame(cove)
+        obs = shore(.38, .45, .58, 8.0)
+        triggered = None
+        t = 1.0
+        for cycle in range(8):
+            # 0.48s 移动脉冲（每帧 0.12s）
+            for _ in range(4):
+                t += 0.12
+                res = self.nav._check_stalled_progress(f_same, obs, t, moving=True)
+                if res is not None:
+                    triggered = res
+                    break
+            if triggered is not None:
+                break
+            # 0.72s CHECK_SEA 冷却停顿并重置短时运动状态
+            self.nav._reset_motion()
+            for _ in range(6):
+                t += 0.12
+                self.assertIsNone(self.nav._check_stalled_progress(f_same, obs, t, moving=False))
+        self.assertIsNotNone(triggered)
+        self.assertGreaterEqual(triggered, 0.80)
+
+        # 场景真实位移后不误触发，且清零 _unstuck_level
+        self.nav._reset_progress()
+        self.nav._unstuck_level = 2
+        other = Frame(255 - cove)
+        t = 20.0
+        for i in range(28):
+            t += 0.18
+            frame = f_same if i < 14 else other
+            self.assertIsNone(self.nav._check_stalled_progress(frame, obs, t, moving=True))
+        self.assertEqual(self.nav._unstuck_level, 0)
+
+        # 钓鱼/暂停间隔超过 3 秒后重新建立锚点，绝不拿钓前旧帧与钓后帧对比误报卡滞
+        self.assertIsNone(self.nav._check_stalled_progress(f_same, obs, t + 4.5, moving=True))
+
+    def test_cove_pinned_ahead_avoids_forward_and_unstuck_escapes_then_reverses(self):
+        # 实机草地 V 形凹湾几何：左侧稍远 L=0.33、中央 C=0.38、行进侧近水贴脚 R=0.566、海面 48.6%
+        cove_obs = CoastlineObservation(True, .486, (.658, .324), .38, 16.95, coast_y_left=.33, coast_y_right=.566)
+        self.nav._returning = True
+        status, dx, side, key = self.nav.coast_controls(cove_obs, 2.0)
+        self.assertNotEqual(key, "w", "行进侧岸线已内凹贴脚时不应继续按 W 顶向凹湾空气墙")
+        self.assertGreater(dx, 0)
+
+        # 第一次遇障绕行即识别凹湾内凹挡路，斜向退开 d+s 并短暂抑制 W，避免退开后立刻冲回原死角
+        self.ctx.input = MockInputController()
+        self.assertTrue(self.nav._unstuck_hop(cove_obs))
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("d", downs)
+        self.assertIn("s", downs)
+        self.assertNotIn("w", downs)
+        self.assertFalse(self.nav._returning)
+
+        # 连续 3 次受阻后自动反向沿开阔岸离开，不再原地死循环
+        self.assertTrue(self.nav._unstuck_hop(cove_obs))
+        self.assertEqual(self.nav.direction, "clockwise")
+        self.ctx.input = MockInputController()
+        self.assertTrue(self.nav._unstuck_hop(cove_obs))
+        self.assertEqual(self.nav.direction, "ccw")
+        rev_downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("a", rev_downs)
+        self.assertNotIn("s", rev_downs)
