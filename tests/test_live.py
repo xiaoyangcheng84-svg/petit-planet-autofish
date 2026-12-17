@@ -93,8 +93,44 @@ class TestLive(unittest.TestCase):
         self.assertEqual(ctrl.step_live(white, 1.).command, ReelCommand.HOLD)
         self.assertEqual(ctrl.step_live(lost, 1.06).command, ReelCommand.HOLD)
         self.assertEqual(ctrl.step_live(lost, 1.15).command, ReelCommand.RELEASE)
-        self.assertEqual(ctrl.step_live(lost, 1.29).command, ReelCommand.TAP)
+        self.assertEqual(ctrl.step_live(lost, 1.29).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(lost, 1.43).command, ReelCommand.RELEASE)
         self.assertEqual(ctrl.step_live(white, 1.45).command, ReelCommand.HOLD)
+
+    def test_unknown_is_not_a_permanent_tap_source(self):
+        ctrl = self.ctx.tension_controller
+        lost = TensionSample(.5, .5, .5, 0., TensionZone.WARNING, 0)
+        ctrl.step_live(TensionSample(1.,1.,1.,0.,TensionZone.DANGER,200), 0.)
+        for t in (.2,.42,.68,1.,2.,4.):
+            self.assertEqual(ctrl.step_live(lost,t).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(TensionSample(0.,0.,0.,0.,TensionZone.SAFE,0),4.3).command,
+                         ReelCommand.HOLD)
+
+    def test_slow_frames_recover_from_red_on_wide_screens(self):
+        for w,h in ((960,540),(1920,1080),(3440,1440),(2560,1600)):
+            tracker = LineTracker()
+            colors = []
+            for t, color in [(1., (155,88,233)),(1.5,(243,237,229)),(2.,(243,237,229))]:
+                img = np.full((h,w,3),(140,98,4),np.uint8)
+                cv2.line(img,(w//2-h//5,h//2),(w//2+h//5,h//3),color,2,cv2.LINE_AA)
+                colors.append(tracker.read(Frame(img,t)).color)
+            self.assertEqual(colors,['red','red','white'])
+
+    def test_column_in_cropped_margin_and_grass_filter(self):
+        from petit_fish.core.types import FishShadowCandidate, PixelRect
+        from petit_fish.vision.fish_shadow import _attached_to_scenery
+        c = FishShadowCandidate(PixelRect(430,84,20,24),.8,False,.001,'fish_shadow')
+        im = np.full((600,960,3),(138,100,3),np.uint8)
+        im[84:108,430:450] = (86,62,14)
+        self.assertFalse(_attached_to_scenery(im,c))
+        im[58:84,427:453] = (64,53,51)
+        self.assertTrue(_attached_to_scenery(im,c))
+        hsv = np.full((600,960,3),(95,224,125),np.uint8)
+        hsv[60:122:3,419:460,2] = 100
+        hsv[84:108,430:450] = (96,225,90)
+        self.assertTrue(_attached_to_scenery(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR),c))
+        hsv[84:108,430:450] = (103,220,82)
+        self.assertFalse(_attached_to_scenery(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR),c))
 
     def test_bright_horizon_does_not_mask_red_line(self):
         img = water()

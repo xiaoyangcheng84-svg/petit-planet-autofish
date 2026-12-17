@@ -346,6 +346,7 @@ def reel(ctx: FishingContext) -> bool:
     missing_since = None
     off_since = None
     last_color = ""
+    last_reason = ""
     red_taps = 0
     outcome = "timeout"
     banner_frames = 0
@@ -401,9 +402,10 @@ def reel(ctx: FishingContext) -> bool:
                         ctx.input.action_up(btn)
                         ctx.tension_controller.tap_released(time.perf_counter())
                     red_taps += 1
-                if reading.color != last_color:
-                    log.info("卷轮 鱼线=%s 动作=%s", reading.color, decision.reason)
+                if reading.color != last_color or (reading.color == "unknown" and last_reason != decision.reason):
+                    log.info("卷轮 鱼线=%s 动作=%s 分辨率=%dx%d", reading.color, decision.reason, frame.width, frame.height)
                     last_color = reading.color
+                    last_reason = decision.reason
                 ctx.stats.last_tension = sample.filtered_tension
                 ctx.stats.last_zone = reading.color
                 ctx.publish_preview(frame, reading.overlays, stage="Reel " + reading.color)

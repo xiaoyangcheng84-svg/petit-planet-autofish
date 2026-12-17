@@ -88,7 +88,7 @@ def _vote_line(pixels: np.ndarray, background: np.ndarray, x: np.ndarray) -> str
             continue
         b, g, r = np.median(pixels[selected], axis=0)
         db, dg, dr = np.median(pixels[selected]-background[selected], axis=0)
-        if r < 100 or dr < 38:
+        if r < 100 or dr < 26:
             continue
         white = b >= 190 and g >= 210 and r <= g+12 and g-b < 12
         yellow = g >= 170 and g-b >= 12 and r <= g+14
@@ -128,19 +128,26 @@ class LineTracker:
         now = frame.timestamp
         if self.track is not None and not 0 <= now-self.track.time <= .38:
             self.track = None
-            self._clear_since = None
         h, w = frame.height, frame.width
         top = round(h*.14)
         gap = max(4, round(h*.008))
         if h < 80 or w < 120:
             return _unknown()
-        xs = np.rint(w*(.22 + .56*_X/_COLS)).astype(np.int32)
+        # 超宽屏按高度限制采样跨度，避免同一根线被压缩到不足四段。
+        span = min(.56*w, h*.995)
+        xs = np.rint(w*.5 + span*(_X/_COLS-.5)).astype(np.int32)
         # 垂直方向不做缩放，直接在原始像素上比较线心和上下水面。
         band = np.ascontiguousarray(frame.image[top:round(.76*h), :, 2][:, xs])
         peaks = cv2.subtract(band[gap:-gap], cv2.max(band[:-2*gap], band[2*gap:]))
         # 海面亮波纹的红通道峰值仍低；先过滤，避免长浪纹压过靠岸的短线。
         peaks[band[gap:-gap] < 100] = 0
         match = _find_axis(peaks, h, max(3, round(.005*h)), self.track)
+        if match is None:
+            # 分辨率较低、抗锯齿或小窗时，细线的峰值较弱。用更严格的覆盖率复查。
+            weak = cv2.add(peaks, 12)
+            retry = _find_axis(weak, h, max(3, round(.005*h)), self.track)
+            if retry is not None and len(retry[0]) >= 175:
+                match = retry
         if match is None:
             self._clear_since = None
             return _unknown()
@@ -157,8 +164,8 @@ class LineTracker:
             self._danger = True
             self._clear_since = None
         elif self._danger:
-            # 反光一帧不能重新按住。间隔太久的两帧也不合并。
-            if self._clear_since is None or now-self._clear_since > .24:
+            # 颜色确认与几何轨迹分开。慢帧机器也能用连续两次白/黄解除红线。
+            if self._clear_since is None or not 0 <= now-self._clear_since <= 1.:
                 self._clear_since = now
                 color = "red"
             elif now-self._clear_since < .014:

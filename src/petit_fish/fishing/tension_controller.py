@@ -60,26 +60,28 @@ class TensionReelController:
             self._holding = True
             return ControlDecision(ReelCommand.HOLD, "yellow_hold" if is_yellow else "white_hold", 1.)
 
-        # 卷轮刚出现时先保持提竿。短暂漏识别可延续白黄线，超过 120ms 则转为短点。
-        red = sample.zone == TensionZone.DANGER
-        if not red and self._red_next is None:
-            if self._last_safe_line is None:
-                self._last_safe_line = now
-            if now - self._last_safe_line <= .12:
-                self._holding = True
-                return ControlDecision(ReelCommand.HOLD, "unknown_keep_hold", 1.)
+        # 短时丢线可延续安全状态。无法确认线色时松开等下一帧，绝不生成点按。
+        if sample.zone != TensionZone.DANGER:
+            if self._red_next is None:
+                if self._last_safe_line is None:
+                    self._last_safe_line = now
+                if now - self._last_safe_line <= .12:
+                    self._holding = True
+                    return ControlDecision(ReelCommand.HOLD, "unknown_keep_hold", 1.)
+            self._holding = False
+            return ControlDecision(ReelCommand.RELEASE, "unknown_wait_line", 0.)
 
-        # 一旦见红立刻松手。中途丢色沿用原来的节拍，不能每帧重设计时器。
+        # 一旦见红立刻松手，只有当前帧仍处于危险状态时才执行短点。
         self._holding = False
         self._last_safe_line = None
         if self._red_next is None:
             self._red_next = now + self.config.red_gap_ms / 1000
-            return ControlDecision(ReelCommand.RELEASE, "red_stop_hold" if red else "unknown_stop_hold", 0.)
+            return ControlDecision(ReelCommand.RELEASE, "red_stop_hold", 0.)
         if now < self._red_next:
-            return ControlDecision(ReelCommand.RELEASE, "red_gap" if red else "unknown_gap", 0.)
+            return ControlDecision(ReelCommand.RELEASE, "red_gap", 0.)
         cycle_ms = self.config.red_tap_ms + self.config.red_gap_ms
         self._red_next = now + cycle_ms / 1000
-        return ControlDecision(ReelCommand.TAP, "red_tap" if red else "unknown_tap", self.config.red_tap_ms / cycle_ms)
+        return ControlDecision(ReelCommand.TAP, "red_tap", self.config.red_tap_ms / cycle_ms)
 
     def tap_released(self, now: float) -> None:
         # 调度延迟不能挤占两次点按之间的松手时间。

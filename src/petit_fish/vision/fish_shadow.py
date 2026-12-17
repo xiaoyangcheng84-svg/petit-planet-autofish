@@ -240,6 +240,49 @@ def segment_smooth_water(
     return closed, pure
 
 
+def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> bool:
+    """使用完整工作帧检查候选上方是否连接码头，以及暗部是否属于成片水草。"""
+    if candidate.is_gold:
+        return False
+    box = candidate.box
+    x, y, w, h = box.x, box.y, box.w, box.h
+    x0, y0 = max(0, x-10), max(0, y-22)
+    patch = cv2.cvtColor(image[y0:y+h+10, x0:x+w+10], cv2.COLOR_BGR2HSV)
+    i, j = y-y0, x-x0
+    hue, sat, val = cv2.split(patch)
+    body = patch[i:i+h, j:j+w]
+    core = body[body[:,:,2] <= np.percentile(body[:,:,2], 18)]
+    ch, cs, _ = np.median(core, axis=0)
+    # 查到搜索区外，避免码头底部被裁成孤立的暗块。只检查蓝绿水面。
+    if not 78 <= ch <= 123 or i < 6:
+        return False
+    top = patch[:i, max(0,j-4):j+w+4]
+    th, ts, tv = cv2.split(top)
+    structure = ((ts < 135) & (tv < 172)) | ((th >= 104) & (tv < 85) & (ts < 224))
+    # 阴天和深夜整片水都可能低饱和，只有上方与下方背景明显不同才判为柱子。
+    below = patch[i+h:, :, :]
+    if not below.size:
+        return False
+    bh, bs, bv = np.median(below.reshape(-1,3), axis=0)
+    different = (abs(np.median(th)-bh) >= 4 or abs(np.median(ts)-bs) >= 28
+                 or abs(np.median(tv)-bv) >= 15)
+    if different and structure.mean() > .31 and structure[-6:].mean() > .19:
+        return True
+    if different and h > 1.8*w and (structure.mean() > .24 or np.mean((th < 55) & (ts > 40)) > .28):
+        return True
+
+    # 水草向周围延伸并呈青绿色。保留颜色明显比周围水草偏蓝的真鱼。
+    ring = np.ones(hue.shape, bool)
+    ring[i:i+h, j:j+w] = False
+    vegetation = (hue >= 63) & (hue <= 95) & (sat >= 125)
+    green = vegetation[ring]
+    if green.mean() < .17:
+        return False
+    local_h = float(np.median(hue[ring]))
+    return (ch <= 98 and ch <= local_h+2.5 and cs >= 155
+            and (np.std(val[ring]) >= 5 or np.std(hue[ring]) >= 2))
+
+
 def _night_body(hsv: np.ndarray, local_v: np.ndarray) -> np.ndarray:
     """高饱和夜海里，暗鱼身会褪色并略偏蓝。补回只看明度时断开的鱼尾。"""
     h, s, v = cv2.split(hsv)
@@ -802,6 +845,7 @@ class FishShadowDetector:
                 obs_cached = self._coast_geometry(water_mask, offset, work_frame)
                 self._last_frame = frame
                 self._last_coast = obs_cached
+                candidates = [c for c in candidates if not _attached_to_scenery(work_frame.image, c)]
             algo = "FishShadow(AntiGlareCV)"
 
         def _scale_rect(r: PixelRect) -> PixelRect:
