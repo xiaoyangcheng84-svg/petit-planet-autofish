@@ -178,7 +178,7 @@ class CoastlineVisualNavigator:
             return True
         return self._hold_keys([side], .34, with_sprint=False)
 
-    def _bypass_pier(self, view: PierView) -> bool:
+    def _bypass_pier(self, view: PierView, frame: Frame | None = None) -> bool:
         """坡道位于横移方向时，沿栏杆退到沙滩入口、横穿，再靠近水线。"""
         self._release_keys()
         self._reset_motion()
@@ -209,74 +209,121 @@ class CoastlineVisualNavigator:
                 return None
             return probe()
 
-        def reverse() -> bool:
+        # 桥板遮住海面时以沙地和板缝为参照。镜头不再跟随跳动的水域重心。
+        away = self.cfg.move_left_key if right else self.cfg.move_right_key
+        self._seek_steps = self._water_streak = 0
+        self._seek_origin = None
+        self._left_origin = False
+        self._last_sea_side = -1 if right else 1
+
+        def reverse(reason: str) -> bool:
             self.direction = "ccw" if right else "clockwise"
-            logger.info("栈桥入口不可确认，停止后退并沿原岸折返")
+            logger.info("栈桥折返 %s，沿原岸向 %s 离开", reason, away)
+            # 不在栏杆旁接着向前顶。只在有足够沙地时，向刚才来路侧移一步。
+            if view.grass < .12 and view.sand >= .38:
+                return self._hold_keys([away], .30, with_sprint=False)
             return True
 
-        # 先转镜，让侧移与桥面板缝平行，避免斜着撞回栏杆。
-        frame = probe()
+        def sandy(v: PierView) -> bool:
+            return v.grass < .12 and v.sand >= .24
+
+        # 首次动作前已连续两帧确认，避免第三次检测偶尔丢失就直接返回巡逻。
         if frame is None:
-            return False
-        view = inspect_pier(frame.image, right)
-        if not view.visible or view.bottom < .46:
-            return True
-        for i in range(8):
-            if abs(view.angle) <= 8:
-                break
-            limit = 35 if i == 0 else 145
-            self.context.input.move_relative(round(np.clip(view.angle*12, -limit, limit)), 0)
             frame = probe()
             if frame is None:
                 return False
-            view = inspect_pier(frame.image, right)
-            if not view.visible:
-                return reverse()
-        if abs(view.angle) > 13:
-            return reverse()
-        # 画面边缘有时只露出码头上层。横移中一旦看清更近的坡道，先重新让开栏杆。
-        # 退步与侧移各有独立的总量上限，复核不重置次数。
-        backed = crossed = sideways = 0
+            view = inspect_pier(frame.image, right, tracking=True)
+        if not sandy(view) or not view.visible:
+            return reverse("入口不可见")
+        # 分步回正，若角度变大或桥板移出画面，撤销最后一次转镜，避免越转越偏。
+        for _ in range(5):
+            if abs(view.angle) <= 9:
+                break
+            limit = min(72, self.cfg.max_turn_dx_per_step)
+            dx = round(np.clip(view.angle * self.cfg.yaw_px_per_deg * 1.7, -limit, limit))
+            self.context.input.move_relative(dx, 0)
+            frame = probe()
+            if frame is None:
+                return False
+            aligned = inspect_pier(frame.image, right, tracking=True)
+            if not aligned.visible or abs(aligned.angle) > abs(view.angle) + 4:
+                self.context.input.move_relative(-dx, 0)
+                frame = probe()
+                if frame is None:
+                    return False
+                view = inspect_pier(frame.image, right, tracking=True)
+                break
+            view = aligned
+        if not view.visible or abs(view.angle) > 16:
+            return reverse("板缝角度不稳定")
+
+        backed = crossed = sideways = stagnant = 0
+        best_bottom = view.bottom
+        # 靠近入口时海面可能完全被挡，只有桥板确实在远离才允许继续后退。
         while True:
-            obs = self.context.fish_detector.extract_coastline(frame)
-            if not obs.has_water or obs.water_ratio < .048 or obs.coast_y_center_norm < .285:
-                logger.info("绕行期间岸线远离，停止横移，重新靠岸")
-                return True
-            if view.grass > .12 or view.sand < .24:
-                return reverse()
+            if not sandy(view):
+                return reverse("已到沙地边缘")
             if view.visible and view.bottom >= .49:
-                if backed >= 4 or abs(view.angle) > 15:
-                    return reverse()
                 if crossed:
-                    logger.info("横移途中发现近侧坡道，重新检查栏杆距离")
-                    crossed = 0
-                frame = walk(self.cfg.move_back_key, .28)
+                    best_bottom = view.bottom
+                    crossed = stagnant = 0
+                if backed >= 7 or stagnant >= 2 or abs(view.angle) > 16:
+                    return reverse("栏杆距离不再缩短")
+                frame = walk(self.cfg.move_back_key, .28 if view.bottom >= .60 else .20)
                 if frame is None:
                     return False
                 backed += 1
-                last_bottom = view.bottom
-                view = inspect_pier(frame.image, right)
-                if view.bottom > last_bottom + .10:
-                    return reverse()
-                logger.info("栈桥入口复核 下沿=%.2f 沙地=%.0f%%", view.bottom, view.sand*100)
+                view = inspect_pier(frame.image, right, tracking=True)
+                if not view.visible and best_bottom > .60:
+                    # 一帧漏检不代表已经走到桥头，原地再看一次。
+                    frame = probe()
+                    if frame is None:
+                        return False
+                    view = inspect_pier(frame.image, right, tracking=True)
+                if view.visible:
+                    if view.bottom > best_bottom + .10:
+                        return reverse("入口方向改变")
+                    if view.bottom < best_bottom - .035:
+                        best_bottom, stagnant = view.bottom, 0
+                    else:
+                        stagnant += 1
+                logger.info("栈桥入口复核 步数=%d 下沿=%.2f 沙地=%.0f%%", backed, view.bottom, view.sand*100)
                 continue
-            if view.sand < .34 or crossed >= 6 or sideways >= 8:
-                break
-            if crossed >= 5 and not view.visible and view.sea > .06 and inspect_pier(frame.image, not right).visible:
-                break
+
+            # 栏杆退至人物前方才横移。允许短暂遮挡，不能只凭计时判定越过桥口。
+            obs = self.context.fish_detector.extract_coastline(frame)
+            sea_ok = obs.has_water and obs.water_ratio >= .048
+            if crossed >= 3 and not view.visible:
+                behind = inspect_pier(frame.image, not right, tracking=True)
+                if behind.visible or (crossed >= 6 and sea_ok):
+                    break
+            if view.sand < .34 or sideways >= 8:
+                return reverse("没有确认桥口另一侧")
+            if not sea_ok and not view.visible and view.sea < .009:
+                # 只允许在刚刚确认过的坡道前穿过很短的遮挡区。
+                if view.sand < .50 or crossed >= 3 or not backed:
+                    return reverse("桥板和水面同时丢失")
             frame = walk(side, .30)
             if frame is None:
                 return False
             crossed += 1
             sideways += 1
-            view = inspect_pier(frame.image, right)
-        if crossed < 3 or (view.visible and view.bottom > .46):
-            return reverse()
-        # 恢复正常的逐帧距离控制，禁止定时盲走。
+            view = inspect_pier(frame.image, right, tracking=True)
+
+        # 桥已在身后，用不超过刚才退步的距离短步回到水边；海面重现后交回沿岸控制。
         self._last_sea_side = 1 if right else -1
         self._unstuck_level = 0
-        obs = self.context.fish_detector.extract_coastline(frame)
-        logger.info("栈桥绕行结束 海面=%.0f%% 岸线高度=%.2f", obs.water_ratio*100, obs.coast_y_center_norm)
+        for _ in range(min(backed, 3)):
+            if (obs.has_water and obs.water_ratio >= .048) or view.visible or not sandy(view):
+                break
+            frame = walk(self.cfg.move_forward_key, .20)
+            if frame is None:
+                return False
+            view = inspect_pier(frame.image, right, tracking=True)
+            obs = self.context.fish_detector.extract_coastline(frame)
+            self._forward_allowed = time.perf_counter() + self._REST_SEC
+        logger.info("栈桥绕行结束 后退=%d 横移=%d 海面=%.0f%% 岸线高度=%.2f",
+                    backed, sideways, obs.water_ratio*100, obs.coast_y_center_norm)
         return True
 
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
@@ -488,15 +535,24 @@ class CoastlineVisualNavigator:
                     return False
 
                 # 栈桥遮挡海面会造成水域重心跳动。先检查行进方向上连续出现的板缝。
-                view = inspect_pier(frame.image, self.direction == "clockwise") if self.context.is_live else None
-                if view is not None and now >= self._pier_cooldown:
-                    pier_streak = pier_streak + 1 if (view.visible and view.sea > .009 and view.bottom > .55
-                                                       and view.grass < .12 and view.sand >= .24) else 0
-                    if pier_streak >= 2:
+                if self.context.is_live and now >= self._pier_cooldown:
+                    view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
+                    near_ramp = (view.visible and view.bottom > .55 and view.grass < .12
+                                 and view.sand >= .24 and (view.sea > .009 or pier_streak > 0))
+                    pier_streak = pier_streak + 1 if near_ramp else 0
+                    if pier_streak:
+                        # 第一帧就松键。继续横跑或转镜会使窄坡道在复核前移出画面。
+                        self._release_keys()
+                        self._reset_motion()
                         moving_strafe = sprinting = False
                         adjust_key = last_fish_pt = None
-                        fish_streak = pier_streak = 0
-                        if not self._bypass_pier(view):
+                        fish_streak = 0
+                        if pier_streak == 1:
+                            if not self.context.wait_interruptible(.11):
+                                return False
+                            continue
+                        pier_streak = 0
+                        if not self._bypass_pier(view, frame):
                             return False
                         self._pier_cooldown = time.perf_counter() + 5.
                         strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key

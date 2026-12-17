@@ -17,7 +17,7 @@ class PierView:
     sea: float
 
 
-def inspect_pier(image: np.ndarray, right: bool) -> PierView:
+def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> PierView:
     """把行进方向统一到右侧。近岸单条浪线、木箱边缘不能作为坡道。"""
     im = cv2.resize(image, (480, 300), interpolation=cv2.INTER_AREA)
     if not right:
@@ -54,7 +54,8 @@ def inspect_pier(image: np.ndarray, right: bool) -> PierView:
     night = np.mean(wood[78:265, 255:435]) < .065
     if night:
         # 夜间桥板呈灰紫色，限制在已见水面、暗色沙滩及低饱和的桥面区域。
-        if sea < .026 or night_sand[ground].mean() < .24 or grass > .12:
+        # 复核和绕行时允许桥面遮住海；仍须通过脚下沙地和连续板缝检查。
+        if (not tracking and sea < .026) or night_sand[ground].mean() < .24 or grass > .12:
             return empty
         wood = ((h >= 110) & (s < 92) & (v >= 54) & (v < 136)).astype(np.uint8)
         if np.mean(wood[78:265, 255:435]) < .10:
