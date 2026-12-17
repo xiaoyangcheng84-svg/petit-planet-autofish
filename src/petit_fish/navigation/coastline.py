@@ -1,0 +1,662 @@
+"""《星布谷地》无常驻小地图实机专用的双模视觉自动寻路器：
+1. 面海切线海岸线自动巡航寻路（CoastlineVisualNavigator）：
+   - 面朝海面扫鱼，按岸线斜率转镜，使用左右横移和前后微调控制离岸距离。
+   - 首次发现鱼影时制动，复核通过后才锁定。
+   - 内置帧差视觉停滞检测，遇到礁石/码头栏杆/树墙卡住时短步绕障并复核海面；
+2. 大地图瞬时校位器（WorldMapPeekLocalizer）：匹配远航星全岛拼接底图获取全局坐标。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from pathlib import Path
+import time
+import threading
+from typing import Any
+
+import cv2
+import numpy as np
+
+from petit_fish.core.config import NavigationConfig, resolve_project_path
+from petit_fish.core.types import Frame, OverlayBox, PixelRect, Pose2D
+from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
+from petit_fish.vision.roi import imread_unicode
+from petit_fish.vision.pier import PierView, inspect_pier
+
+logger = logging.getLogger("petit_fish.nav.coastline")
+
+
+class CoastlineVisualNavigator:
+    """《星布谷地》实机环岛海岸线纯视觉自动寻路控制器（保持面海视野 + 切线奔跑 + 防撞墙脱困）。"""
+
+    def __init__(self, context: Any, direction: str = "clockwise") -> None:
+        self.context = context
+        self.cfg = context.config.navigation
+        self.direction = direction  # clockwise（面海向右沿海岸 d 走）| ccw（向左 a 走）
+        self._unstuck_level = 0
+        self._slope = 0.0
+        self._last_turn = 0.0
+        self._last_status = ""
+        self._last_sea_side = 1 if direction == "clockwise" else -1
+        self._anchor_sig: np.ndarray | None = None
+        self._anchor_time: float | None = None
+        self._smooth_run_since: float | None = None
+        self._returning = False
+        self._forward_until = 0.
+        self._forward_allowed = 0.
+        self._last_approach: tuple[float, float, int] | None = None
+        self._slide_until = 0.
+        self._pier_cooldown = 0.
+        self._pier_exit = 0.
+        self._seek_sea_since: float | None = None
+        self._last_seek_warn = 0.
+        self._timer_lock = threading.Lock()
+        self._forward_timer: threading.Timer | None = None
+
+    @staticmethod
+    def _scene_signature(bgr: np.ndarray) -> np.ndarray:
+        """提取去除顶/底 HUD 与中心人物区域后的 160x100 模糊灰度地形图，用于跨秒级锚点停滞比对。"""
+        small = cv2.resize(bgr, (160, 100), interpolation=cv2.INTER_AREA)
+        gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        # 屏蔽顶部任务/活动栏、底部按键/体力栏与画面中央角色身体，仅留真实地表/栈桥/礁石纹理
+        sig = gray[14:86, 6:154].copy()
+        sig[26:62, 58:90] = int(np.median(sig))
+        return sig
+
+    @staticmethod
+    def _scene_similarity(sig_a: np.ndarray, sig_b: np.ndarray) -> float:
+        """用归一化互相关 (NCC) 计算两帧地形相似度，容忍 ±12px 视角微抖与水波闪光。"""
+        h, w = sig_a.shape[:2]
+        pad_y, pad_x = 10, 12
+        if h <= 2 * pad_y + 8 or w <= 2 * pad_x + 8:
+            return 0.0
+        tpl = sig_a[pad_y : h - pad_y, pad_x : w - pad_x]
+        if float(np.std(tpl)) < 2.0 or float(np.std(sig_b)) < 2.0:
+            return 1.0 if float(np.mean(cv2.absdiff(sig_a, sig_b))) < 3.0 else 0.0
+        res = cv2.matchTemplate(sig_b, tpl, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, _ = cv2.minMaxLoc(res)
+        return float(max_val)
+
+    def _release_keys(self) -> None:
+        self._cancel_forward_timer()
+        self._forward_until = 0.
+        inp = self.context.input
+        for k in (
+            self.cfg.move_forward_key,
+            self.cfg.move_back_key,
+            self.cfg.move_left_key,
+            self.cfg.move_right_key,
+            self.cfg.sprint_key,
+        ):
+            try:
+                inp.key_up(k)
+            except Exception:
+                pass
+
+    def _hold_keys(self, keys: list[str], duration_sec: float, with_sprint: bool = True, jump_after: float | None = None) -> bool:
+        inp = self.context.input
+        active: list[str] = []
+        try:
+            for k in keys:
+                if k == self.cfg.move_forward_key:
+                    self._start_forward()
+                else:
+                    inp.key_down(k)
+                active.append(k)
+            if with_sprint and self.cfg.use_sprint:
+                inp.key_down(self.cfg.sprint_key)
+                active.append(self.cfg.sprint_key)
+            if jump_after is not None and 0.0 < jump_after < duration_sec:
+                if not self.context.wait_interruptible(jump_after):
+                    return False
+                inp.press_key(self.cfg.jump_key, hold_ms=70)
+                return self.context.wait_interruptible(max(0.05, duration_sec - jump_after))
+            return self.context.wait_interruptible(duration_sec)
+        finally:
+            for k in reversed(active):
+                try:
+                    if k == self.cfg.move_forward_key:
+                        self._cancel_forward_timer()
+                    inp.key_up(k)
+                except Exception:
+                    pass
+
+    def _reset_motion(self) -> None:
+        self._anchor_sig = None
+        self._anchor_time = None
+        self._forward_until = 0.
+
+    def _unstuck_hop(self, obs: Any = None, frame: Frame | None = None) -> bool:
+        """只对持续移动却没有位移的情况绕障。每一步都要看到海，避免后退冲入内陆。"""
+        self._release_keys()
+        self._reset_motion()
+        self._smooth_run_since = None
+        if obs is None or not obs.has_water or obs.water_ratio < .075:
+            logger.info("海面不可见，停止绕障并原地转镜")
+            return True
+        self.context.stats.unstuck_recoveries += 1
+        self.context.publish_state()
+        self._unstuck_level += 1
+        if self._unstuck_level >= max(2, self.cfg.max_unstuck_attempts):
+            self.direction = "ccw" if self.direction == "clockwise" else "clockwise"
+            self._unstuck_level = 0
+            logger.info("连续受阻，沿原岸反向巡逻 %s", self.direction)
+        side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+        forward = self.cfg.move_forward_key
+        # 优先沿海侧绕开障碍。紧贴水边时才允许短暂回撤，绝不背对海面连续冲刺。
+        close = obs.coast_y_center_norm >= .34
+        keys = [side]
+        if self._unstuck_level == 2:
+            # 内凹水线处向前会顶住空气墙，于是第二次只横移，近水才稍微退开。
+            if close:
+                keys.append(self.cfg.move_back_key)
+        elif not close and self._unstuck_level != 3 and time.perf_counter() >= self._forward_allowed:
+            keys.append(forward)
+            self._forward_allowed = time.perf_counter() + self._FORWARD_SEC + self._REST_SEC
+        logger.info("遇障短步绕行 %s 海面=%.0f%%", "+".join(keys), obs.water_ratio*100)
+        self.context.character_facing = "unknown"
+        if not self._hold_keys(keys, .22 if self.cfg.move_back_key in keys else .36, with_sprint=False,
+                               jump_after=.09 if self._unstuck_level != 2 else None):
+            return False
+        if frame is None:
+            return True
+        probe = self.context.grab_frame()
+        if probe is None or classify_hud(probe) != Hud.READY:
+            return False
+        after = self.context.fish_detector.extract_coastline(probe)
+        if not after.has_water or after.water_ratio < max(.18, obs.water_ratio*.64):
+            self._returning = True
+            logger.info("绕障后水面缩小，停止横移并重新对海")
+            return True
+        if abs(after.water_center_norm[0] - .53) > .16:
+            return True
+        return self._hold_keys([side], .34, with_sprint=False)
+
+    def _bypass_pier(self, view: PierView) -> bool:
+        """坡道位于横移方向时，沿栏杆退到沙滩入口、横穿，再靠近水线。"""
+        self._release_keys()
+        self._reset_motion()
+        self._smooth_run_since = None
+        self._slope = 0.
+        self.context.character_facing = "unknown"
+        right = self.direction == "clockwise"
+        side = self.cfg.move_right_key if right else self.cfg.move_left_key
+        self.context.stats.current_state = "BYPASS_PIER"
+        self.context.stats.unstuck_recoveries += 1
+        self.context.publish_state()
+        self._last_status = "BYPASS_PIER"
+        logger.info("栈桥绕行开始 方向=%s 板缝角度=%.1f 下沿=%.2f", side, view.angle, view.bottom)
+
+        def probe() -> Frame | None:
+            if self.context.is_stopped() or not self.context.wait_interruptible(.135):
+                return None
+            frame = self.context.grab_frame()
+            if frame is None or classify_hud(frame) != Hud.READY:
+                return None
+            return frame
+
+        def walk(key: str, duration: float) -> Frame | None:
+            if self.context.is_stopped() or not self._hold_keys([key], duration, with_sprint=False):
+                return None
+            return probe()
+
+        def reverse() -> bool:
+            self.direction = "ccw" if right else "clockwise"
+            logger.info("栈桥入口不可确认，停止后退并沿原岸折返")
+            return True
+
+        # 先转镜，让侧移与桥面板缝平行，避免斜着撞回栏杆。
+        frame = probe()
+        if frame is None:
+            return False
+        view = inspect_pier(frame.image, right)
+        if not view.visible or view.bottom < .46:
+            return True
+        for i in range(8):
+            if abs(view.angle) <= 8:
+                break
+            limit = 35 if i == 0 else 145
+            self.context.input.move_relative(round(np.clip(view.angle*12, -limit, limit)), 0)
+            frame = probe()
+            if frame is None:
+                return False
+            view = inspect_pier(frame.image, right)
+            if not view.visible:
+                return reverse()
+        if abs(view.angle) > 13:
+            return reverse()
+        # 画面边缘有时只露出码头上层。横移中一旦看清更近的坡道，先重新让开栏杆。
+        # 退步与侧移各有独立的总量上限，复核不重置次数。
+        backed = crossed = sideways = 0
+        while True:
+            if view.grass > .12 or view.sand < .24:
+                return reverse()
+            if view.visible and view.bottom >= .49:
+                if backed >= 7 or abs(view.angle) > 15:
+                    return reverse()
+                if crossed:
+                    logger.info("横移途中发现近侧坡道，重新检查栏杆距离")
+                    crossed = 0
+                frame = walk(self.cfg.move_back_key, .37)
+                if frame is None:
+                    return False
+                backed += 1
+                last_bottom = view.bottom
+                view = inspect_pier(frame.image, right)
+                if view.bottom > last_bottom + .10:
+                    return reverse()
+                logger.info("栈桥入口复核 下沿=%.2f 沙地=%.0f%%", view.bottom, view.sand*100)
+                continue
+            if view.sand < .34 or crossed >= 6 or sideways >= 8:
+                break
+            if crossed >= 5 and not view.visible and view.sea > .06 and inspect_pier(frame.image, not right).visible:
+                break
+            frame = walk(side, .40)
+            if frame is None:
+                return False
+            crossed += 1
+            sideways += 1
+            view = inspect_pier(frame.image, right)
+        if crossed < 3 or (view.visible and view.bottom > .46):
+            return reverse()
+        self._returning = True
+        for _ in range(3):
+            obs = self.context.fish_detector.extract_coastline(frame)
+            if obs.has_water and obs.coast_y_center_norm >= .33:
+                break
+            if view.visible and view.bottom > .46:
+                return reverse()
+            frame = walk(self.cfg.move_forward_key, .34)
+            if frame is None:
+                return False
+            view = inspect_pier(frame.image, right)
+        self._forward_allowed = time.perf_counter() + self._REST_SEC
+        self._pier_exit = time.perf_counter() + 3.6
+        self._last_sea_side = 1 if right else -1
+        self._unstuck_level = 0
+        obs = self.context.fish_detector.extract_coastline(frame)
+        logger.info("栈桥绕行结束 海面=%.0f%% 岸线高度=%.2f", obs.water_ratio*100, obs.coast_y_center_norm)
+        return True
+
+    # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
+    _FORWARD_SEC = .48
+    _REST_SEC = .82
+
+    def _cancel_forward_timer(self) -> None:
+        with self._timer_lock:
+            if self._forward_timer is not None:
+                self._forward_timer.cancel()
+                self._forward_timer = None
+
+    def _start_forward(self) -> None:
+        """即使下一帧截图或识别阻塞也松开 W。旧计时器不能松开下一次动作的键。"""
+        key = self.cfg.move_forward_key
+
+        def release() -> None:
+            with self._timer_lock:
+                if self._forward_timer is timer:
+                    self._forward_timer = None
+                    self.context.input.key_up(key)
+
+        timer = threading.Timer(self._FORWARD_SEC, release)
+        timer.daemon = True
+        with self._timer_lock:
+            self.context.input.key_down(key)
+            self._forward_timer = timer
+            timer.start()
+
+    def coast_controls(self, obs, now: float) -> tuple[str, int, bool, str | None]:
+        """先判岸线距离，再按可见海面决定是否能横移。只有短步靠岸时使用 W。"""
+        status, dx, side, key = self._coast_plan(obs, now)
+        if key != self.cfg.move_forward_key:
+            self._forward_until = 0.
+            return status, dx, side, key
+        # 浅滩空气墙可能一直挡着前进，浪花变化又会使地形帧差失效。
+        # 两次靠岸均无进展时，短时间改为沿岸走。失去水面或视角偏离时仍需停下。
+        y = obs.coast_y_center_norm
+        can_slide = (y >= .19 and abs(obs.water_center_norm[0]-.53) <= .135 and abs(self._slope) < 16)
+        if not self._forward_until and now >= self._forward_allowed and now >= self._slide_until:
+            previous = self._last_approach
+            attempts = 0
+            if previous is not None and now - previous[0] <= 2.4 and y <= previous[1] + .035:
+                attempts = previous[2]
+            if attempts >= 2 and y >= .19:
+                self._slide_until = now + 2.2
+                self._last_approach = None
+            else:
+                self._last_approach = (now, y, attempts + 1)
+        if now < self._slide_until and y >= .19:
+            self._forward_until = 0.
+            if can_slide and obs.water_ratio >= .085:
+                return "COAST_SLIDE", dx, True, None
+            return "CHECK_SEA", dx, False, None
+        if self._forward_until > now:
+            return status, dx, side, key
+        if self._forward_until:
+            # 已在上一次指令中按下，至少让出一帧，避免慢帧跨过整个冷却期。
+            self._forward_until = 0.
+        elif now >= self._forward_allowed:
+            self._forward_until = now + self._FORWARD_SEC
+            self._forward_allowed = self._forward_until + self._REST_SEC
+            return status, dx, side, key
+        if can_slide and obs.water_ratio >= .135:
+            return "COAST_SLIDE", dx, True, None
+        return "CHECK_SEA", dx, False, None
+
+    def _coast_plan(self, obs, now: float) -> tuple[str, int, bool, str | None]:
+        limit = self.cfg.max_turn_dx_per_step
+        if not obs.has_water or obs.water_ratio < .048:
+            self._returning = True
+            self._slope = 0.
+            if now - self._last_turn < .13:
+                return "SEEK_SEA", 0, False, None
+            self._last_turn = now
+            return "SEEK_SEA", self._last_sea_side * limit, False, None
+
+        offset = obs.water_center_norm[0] - .53
+        if abs(offset) > .085:
+            self._last_sea_side = 1 if offset > 0 else -1
+        self._slope = .36*self._slope + .64*obs.coast_slope_deg
+        y = obs.coast_y_center_norm
+        # 栈桥遮住远海、白浪遮住浅水，海面占比会低至 10%，但岸线仍在 0.4 左右。
+        # 近处的岸线优先，不为追逐某个海面百分比一直向前跑。
+        if y >= .34:
+            self._returning = False
+        elif y < .30 or obs.water_ratio < .21:
+            self._returning = True
+        turn = self._slope
+        if abs(offset) > (.08 if self._returning else .14):
+            turn = offset * 150
+        dx = 0
+        if abs(turn) > 4 and now - self._last_turn >= .115:
+            dx = round(max(-limit, min(limit, turn * self.cfg.yaw_px_per_deg * 1.15)))
+            self._last_turn = now
+        if abs(offset) > (.155 if self._returning else .195) or abs(turn) > 32:
+            return "FACE_SEA", dx, False, None
+        if y > .59 or obs.water_ratio > .77:
+            return "STEP_LAND", dx, True, self.cfg.move_back_key
+        if self._returning:
+            return "RETURN_SEA", dx, False, self.cfg.move_forward_key
+        if y < .34 and abs(turn) < 17:
+            return "STEP_SEA", dx, True, self.cfg.move_forward_key
+        if obs.water_ratio < .30:
+            return "COAST_SLIDE", dx, True, None
+        return "COAST_RUN", dx, True, None
+
+    def patrol_step_until_fish(self, max_duration_sec: float = 5.5, min_walk_sec: float = 1.0) -> bool:
+        """沿海岸线切线方向大步移动寻路找鱼；仅当连续确认看见真实黑鱼影时才停步返回 True。"""
+        t_start = time.perf_counter()
+        deadline = t_start + max_duration_sec
+        inp = self.context.input
+        strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+        required_confirm = max(2, self.context.config.fish_shadow.confirm_frames)
+
+        self._reset_motion()
+        moving_strafe = False
+        sprinting = False
+        adjust_key: str | None = None
+        pier_streak = 0
+        fish_streak = 0
+        last_fish_pt: tuple[int, int] | None = None
+
+        try:
+            while not self.context.is_stopped() and time.perf_counter() < deadline:
+                now = time.perf_counter()
+                elapsed = now - t_start
+                frame = self.context.grab_frame()
+                if frame is None:
+                    return False
+                if self.context.is_live and classify_hud(frame) != Hud.READY:
+                    self._release_keys()
+                    self.context.stats.current_state = "WAIT_HUD"
+                    self.context.publish_state()
+                    if self._last_status != "WAIT_HUD":
+                        self._last_status = "WAIT_HUD"
+                        logger.info("等待持竿主界面，地图或其他界面不操作")
+                    return False
+
+                # 栈桥遮挡海面会造成水域重心跳动。先检查行进方向上连续出现的板缝。
+                view = inspect_pier(frame.image, self.direction == "clockwise") if self.context.is_live else None
+                if view is not None and now >= self._pier_cooldown:
+                    pier_streak = pier_streak + 1 if (view.visible and view.sea > .009 and view.bottom > .55
+                                                       and view.grass < .12 and view.sand >= .24) else 0
+                    if pier_streak >= 2:
+                        moving_strafe = sprinting = False
+                        adjust_key = last_fish_pt = None
+                        fish_streak = pier_streak = 0
+                        if not self._bypass_pier(view):
+                            return False
+                        self._pier_cooldown = time.perf_counter() + 5.
+                        strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+                        continue
+
+                # 0. 巡逻途中若检测到力气不足（右下角橙红告警 + Z 标），立刻停步按 Z 吃食物补体力
+                if (
+                    self.context.is_live
+                    and self.context.config.settle.auto_eat_food
+                    and now >= max(getattr(self.context, "last_eat_time", 0.0) + 5.0, getattr(self.context, "eat_backoff_until", 0.0))
+                    and low_stamina_hud(frame)
+                ):
+                    self._release_keys()
+                    moving_strafe = sprinting = False
+                    self._reset_motion()
+                    adjust_key = None
+                    fk = self.context.config.input.food_hotkey
+                    logger.info("巡逻途中检测到力气不足，自动按 [%s] 吃食物补充体力", fk.upper())
+                    inp.press_action(fk, hold_ms=85)
+                    self.context.last_eat_time = time.perf_counter()
+                    self.context.stats.stamina_refills += 1
+                    self.context.publish_state()
+                    if not self.context.wait_interruptible(0.95):
+                        return False
+                    post = self.context.grab_frame()
+                    if post is not None and classify_hud(post) == Hud.UNKNOWN:
+                        logger.warning("按 [%s] 后弹出食物选择栏，自动按 Esc 关闭并暂缓自动吃食物 60s", fk.upper())
+                        inp.press_key("esc", hold_ms=65)
+                        self.context.eat_backoff_until = time.perf_counter() + 60.0
+                        if not self.context.wait_interruptible(0.45):
+                            return False
+                    self._anchor_sig = None
+                    self._anchor_time = None
+                    continue
+
+                # 1. 在走出最小起步步距且不在不可达鱼影跳过冷却期时，持续扫描真实黑鱼/金边鱼影
+                skip_cooldown = self.context.is_live and now < getattr(self.context, "skip_fish_until", 0.0)
+                fish_res = self.context.fish_detector.detect(frame, max_y_ratio=.52 if self.context.is_live else 1.)
+                if not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None:
+                    pt = fish_res.box.center
+                    if last_fish_pt is None or math.hypot(pt[0] - last_fish_pt[0], pt[1] - last_fish_pt[1]) <= frame.width * 0.08:
+                        fish_streak += 1
+                    else:
+                        fish_streak = 1
+                    last_fish_pt = pt
+                    if self.context.is_live and fish_streak < required_confirm:
+                        # 首帧即制动。奔跑到下一帧时目标可能已经滑出视野。
+                        self._release_keys()
+                        moving_strafe = sprinting = False
+                        self._reset_motion()
+                        adjust_key = None
+                        if not self.context.wait_interruptible(.08):
+                            return False
+                        continue
+                    if fish_streak >= required_confirm:
+                        self._release_keys()
+                        moving_strafe = sprinting = False
+                        self._reset_motion()
+                        adjust_key = None
+                        self.context.target_fish = fish_res.detail.get("best")
+                        if self.context.is_live and self.context.target_fish is not None:
+                            self.context.patrol_lock = (frame.timestamp, self.context.target_fish)
+                        self.context.publish_preview(frame, fish_res.overlays, stage="CoastFishLocked")
+                        logger.info("海岸线自动寻路发现稳定鱼影 (%d 帧确认)！立即停步准备抛竿", fish_streak)
+                        return True
+                else:
+                    fish_streak = 0
+                    last_fish_pt = None
+
+                # 2. 提取实时海面与海岸线几何，采用「面海切线横跑 + 岸线斜率跟转 + 距海自动调节」
+                obs = self.context.fish_detector.extract_coastline(frame)
+                now = time.perf_counter()
+                if (view is not None and now < self._pier_exit and view.grass < .12
+                        and view.sea > .009 and not view.visible and obs.water_ratio < .15):
+                    # 离开坡道时大块码头仍遮着远海，先沿可见的窄水带走出阴影。
+                    self._forward_until = 0.
+                    status, turn_dx, want_strafe, want_adjust = "PIER_EXIT", 0, True, None
+                else:
+                    status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
+                if status != self._last_status:
+                    logger.info("沿岸 %s 海面=%.0f%% 岸线高度=%.2f 斜率=%.1f", status,
+                                obs.water_ratio*100, obs.coast_y_center_norm, obs.coast_slope_deg)
+                    self._last_status = status
+                    self.context.stats.current_state = status
+                    self.context.publish_state()
+                if status == "SEEK_SEA":
+                    if self._seek_sea_since is None:
+                        self._seek_sea_since = now
+                    elif now - self._seek_sea_since >= 4.5 and now - self._last_seek_warn >= 8.0:
+                        self._last_seek_warn = now
+                        logger.warning(
+                            "连续转镜未发现海面，请确认角色位于海边、未开启系统护眼/偏色滤镜，且软件窗口未遮挡游戏画面"
+                        )
+                else:
+                    self._seek_sea_since = None
+
+                # 更新横向巡航按键并记录角色朝向供抛竿前对齐修正
+                if want_strafe and not moving_strafe:
+                    inp.key_down(strafe_key)
+                    moving_strafe = True
+                    self.context.character_facing = "right" if strafe_key == self.cfg.move_right_key else "left"
+                elif not want_strafe and moving_strafe:
+                    inp.key_up(strafe_key)
+                    moving_strafe = False
+
+                want_sprint = (self.cfg.use_sprint and moving_strafe and status == "COAST_RUN"
+                               and obs.water_ratio > .36 and abs(self._slope) < 10)
+                if want_sprint != sprinting:
+                    (inp.key_down if want_sprint else inp.key_up)(self.cfg.sprint_key)
+                    sprinting = want_sprint
+
+                # 更新靠岸/退岸微调按键
+                if want_adjust != adjust_key:
+                    if adjust_key is not None:
+                        if adjust_key == self.cfg.move_forward_key:
+                            self._cancel_forward_timer()
+                        inp.key_up(adjust_key)
+                    if want_adjust is not None:
+                        if want_adjust == self.cfg.move_forward_key:
+                            self._start_forward()
+                        else:
+                            inp.key_down(want_adjust)
+                        if want_adjust == self.cfg.move_back_key:
+                            self.context.character_facing = "back"
+                        elif want_adjust == self.cfg.move_forward_key and not moving_strafe:
+                            self.context.character_facing = "sea"
+                    adjust_key = want_adjust
+
+                if abs(turn_dx) >= 8:
+                    inp.move_relative(turn_dx, 0)
+
+                # 只有发出了持续的移动指令，才可能卡墙。停步转镜和钓鱼不计入时长。
+                if self.context.input.config.backend != "mock":
+                    if not moving_strafe and adjust_key is None:
+                        self._reset_motion()
+                        self._smooth_run_since = None
+                    else:
+                        cur_sig = self._scene_signature(frame.image)
+                        if self._anchor_sig is None or self._anchor_time is None:
+                            self._anchor_sig = cur_sig
+                            self._anchor_time = now
+                        elif now - self._anchor_time >= max(1.6, self.cfg.stuck_window_sec):
+                            sim = self._scene_similarity(self._anchor_sig, cur_sig)
+                            if sim >= .82:
+                                logger.info("持续移动 %.1fs 地形相似度 %.2f", now-self._anchor_time, sim)
+                                moving_strafe = sprinting = False
+                                adjust_key = None
+                                if not self._unstuck_hop(obs, frame):
+                                    return False
+                                strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+                                continue
+                            self._anchor_sig = cur_sig
+                            self._anchor_time = now
+                            if self._smooth_run_since is None:
+                                self._smooth_run_since = now
+                            elif now - self._smooth_run_since >= 3.0:
+                                self._unstuck_level = 0
+
+                overlays = list(fish_res.overlays)
+                overlays.append(
+                    OverlayBox(
+                        PixelRect(10, max(10, frame.height - 46), 440, 34),
+                        f"AUTO-PATH [{status}] key={strafe_key.upper()} sea={obs.water_ratio*100:.0f}% slope={obs.coast_slope_deg:+.1f}deg",
+                        (80, 235, 255),
+                        2,
+                    )
+                )
+                self.context.publish_preview(frame, overlays, stage="CoastlinePathing")
+
+                if not self.context.wait_interruptible(.025 if self.context.is_live else .06):
+                    return False
+        finally:
+            self._release_keys()
+        return False
+
+
+class WorldMapPeekLocalizer:
+    """《星布谷地》大地图界面（如远航星俯视图）全局定位器。"""
+
+    def __init__(self, config: NavigationConfig, project_root: Path | None = None) -> None:
+        self.config = config
+        self._map_bgr: np.ndarray | None = None
+        self._map_small: np.ndarray | None = None
+        self._scale = 0.25
+        if config.map_image_path:
+            p = resolve_project_path(config.map_image_path, project_root)
+            if p.exists():
+                img = imread_unicode(p)
+                if img is not None:
+                    self.set_world_map(img)
+
+    def set_world_map(self, bgr: np.ndarray) -> None:
+        self._map_bgr = bgr.copy()
+        h, w = bgr.shape[:2]
+        self._map_small = cv2.resize(
+            bgr,
+            (max(32, int(round(w * self._scale))), max(32, int(round(h * self._scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+
+    def locate_from_map_screen(self, map_frame: Frame) -> Pose2D | None:
+        if self._map_small is None:
+            return None
+        img = map_frame.image
+        h, w = img.shape[:2]
+        x1, x2 = int(w * 0.14), int(w * 0.78)
+        y1, y2 = int(h * 0.14), int(h * 0.68)
+        patch = img[y1:y2, x1:x2]
+        if patch.size == 0:
+            return None
+
+        ps = cv2.resize(
+            patch,
+            (max(24, int(round(patch.shape[1] * self._scale))), max(24, int(round(patch.shape[0] * self._scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        mh, mw = self._map_small.shape[:2]
+        if ps.shape[0] > mh or ps.shape[1] > mw:
+            return None
+
+        res = cv2.matchTemplate(self._map_small, ps, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        if float(max_val) < 0.45:
+            return None
+
+        origin_x = max_loc[0] / self._scale - x1
+        origin_y = max_loc[1] / self._scale - y1
+        return Pose2D(
+            x=float(origin_x + w / 2.0),
+            y=float(origin_y + h / 2.0),
+            yaw_deg=-90.0,
+            confidence=round(float(max_val), 3),
+            source="world_map_peek",
+        )

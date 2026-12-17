@@ -1,0 +1,76 @@
+"""长按期间的落点圈判定和局部鱼影跟踪。距离统一换算到 800 高的游戏画面。"""
+from __future__ import annotations
+
+import math
+
+import cv2
+import numpy as np
+
+from petit_fish.core.types import Frame
+
+Point = tuple[int, int]
+
+
+def _patch(frame: Frame, center: Point, rx: int, ry: int) -> np.ndarray:
+    scale = frame.height/800
+    x, y = center
+    # 仅处理目标附近，边界外复制边缘像素，保持坐标不偏移。
+    crop = cv2.getRectSubPix(frame.image, (2*round(rx*scale)+1, 2*round(ry*scale)+1), (float(x), float(y)))
+    return cv2.resize(crop, (rx*2+1, ry*2+1), interpolation=cv2.INTER_AREA)
+
+
+def solid_ring(frame: Frame, marker: Point) -> bool:
+    """浮漂周围必须有连续包围浮漂的亮椭圆。容忍鱼鳍或水波造成的 1~3px 微小断口，但拒绝虚线圈。"""
+    crop = _patch(frame, marker, 90, 65)
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    for mask in (
+        cv2.inRange(gray, 150, 255),
+        cv2.morphologyEx(
+            (((gray >= 142) | ((gray >= 122) & (cv2.subtract(gray, cv2.GaussianBlur(gray, (15, 15), 0)) >= 16)))
+             .astype(np.uint8) * 255),
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        ),
+    ):
+        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            area = cv2.contourArea(c)
+            if 3600 < area < 11000 and cv2.pointPolygonTest(c, (90, 73), False) > 0:
+                x, y, w, h = cv2.boundingRect(c)
+                if 88 <= w <= 156 and 38 <= h <= 98 and abs(x + w / 2 - 90) < 13 and abs(y + h / 2 - 73) <= 15:
+                    return True
+    return False
+
+
+def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point | None:
+    """只更新已确认目标。缩放镜头、虚线圈或浮漂将暗核切开时，合并附近残留的碎片。"""
+    r = 104
+    crop = _patch(frame, previous, r, r)
+    h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    sea = (h >= 86) & (h <= 115) & (s > 130) & (v > 42) & (v < 202)
+    if np.count_nonzero(sea) < sea.size * 0.34:
+        return None
+    med = int(np.median(v[sea]))
+    drop = max(8, round(med * 0.078))
+    smooth = cv2.blur(np.where(sea, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
+    core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(7, drop - 2))
+    _, _, stats, centers = cv2.connectedComponentsWithStats(core.astype(np.uint8))
+    parts = []
+    for j, (_, _, w, ht, area) in enumerate(stats):
+        if not j or not (12 <= area <= 4800 and 3 <= w <= 105 and 3 <= ht <= 105):
+            continue
+        x, y = centers[j] - r
+        if math.hypot(x, y) <= 68:
+            parts.append((x, y, float(area)))
+    if not parts:
+        return None
+    if not shoal:
+        # 抑制邻近的其他鱼或海岸纹理。优先朝靠近上一位置的主暗核移动。
+        x, y, _ = max(parts, key=lambda p: p[2] / (1 + (p[0] ** 2 + p[1] ** 2) / 600))
+        parts = [p for p in parts if math.hypot(p[0] - x, p[1] - y) <= 36]
+    if sum(p[2] for p in parts) < 40 or (shoal and len(parts) < 2):
+        return None
+    weights = [min(p[2], 140) if shoal else p[2] for p in parts]
+    dx, dy = np.average([p[:2] for p in parts], axis=0, weights=weights)
+    scale = frame.height / 800
+    return round(previous[0] + dx * scale), round(previous[1] + dy * scale)

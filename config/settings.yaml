@@ -1,0 +1,200 @@
+# Petit Planet AutoFish 全局基础配置
+# 运行时会按顺序叠加 config/profiles/<profile>.yaml 中的场景预设（MAA Resource Overlay 风格）
+
+profile: default_1080p
+mode: patrol
+pipeline_path: assets/pipelines/fishing_patrol.json
+max_catches: 0        # 0 = 不限制次数
+max_duration_min: 0   # 0 = 不限制时长
+
+window:
+  title_keywords:
+    - "星布谷地"
+    - "Petit Planet"
+  process_names:
+    - "PetitPlanet.exe"
+  class_names:
+    - "UnityWndClass"
+  require_foreground: true
+  auto_activate: true
+
+capture:
+  backend: auto       # auto | print_window | bitblt | dxgi | mss | simulator
+  target_fps: 30
+  reference_width: 1920
+  reference_height: 1080
+
+input:
+  backend: send_input # send_input | post_message | mock
+  cast_button: left
+  reel_button: left
+  confirm_key: space
+  food_hotkey: z
+  humanize: true
+  jitter_ms: [12, 36]
+  aim_cursor_steps: 6
+
+hotkeys:
+  toggle_run: F9
+  emergency_stop: F10
+  capture_snapshot: F8
+  toggle_overlay: F7
+
+fish_shadow:
+  roi: [0.04, 0.14, 0.92, 0.54]
+  filter_mode: gold_first   # all | gold_first | gold_only
+  use_water_mask: true
+  water_hsv:
+    lower: [88, 130, 78]
+    upper: [114, 255, 220]
+  water_max_texture_std: 5.6
+  exclude_player_box: [0.43, 0.44, 0.14, 0.30]
+  min_area_ratio: 0.00022
+  max_area_ratio: 0.038
+  dark_v_max: 165
+  dark_contrast_delta: 12
+  core_dark_delta: 16
+  confirm_frames: 2
+  gold_hsv:
+    lower: [16, 110, 150]
+    upper: [36, 255, 255]
+  gold_ring_ratio_threshold: 0.035
+  onnx_model_path: ""       # 可选：放入 YOLOv8/YOLO11 .onnx 鱼影模型自动启用融合推理
+  onnx_conf_threshold: 0.35
+  onnx_gold_class_ids: [1]
+
+cast:
+  use_power_bar: true
+  power_bar_roi: [0.38, 0.72, 0.24, 0.08]
+  green_zone_hsv:
+    lower: [46, 145, 155]
+    upper: [78, 255, 255]
+  pointer_hsv:
+    lower: [0, 0, 215]
+    upper: [179, 55, 255]
+  fixed_hold_ms: 680
+  min_hold_ms: 240
+  max_hold_ms: 3000
+  drag_gain: 0.58
+  drag_max_step: 160
+  aim_max_step: 260
+  aim_before_cast: true
+  cast_settle_ms: 550
+
+bite:
+  roi: [0.22, 0.20, 0.56, 0.52]
+  local_window_ratio: 0.14
+  splash_hsv:
+    lower: [0, 0, 210]
+    upper: [179, 55, 255]
+  indicator_roi: [0.045, 0.14, 0.91, 0.65]
+  indicator_hsv:
+    lower: [14, 140, 180]
+    upper: [34, 255, 255]
+  indicator_template: "assets/templates/real_bite_hook.png"
+  motion_threshold: 16.0
+  splash_ratio_threshold: 0.035
+  bobber_drop_px: 10.0
+  fused_threshold: 0.62
+  confirm_frames: 2
+  max_wait_sec: 22.0
+  recast_on_timeout: true
+  hook_hold_ms: 160
+
+tension:
+  roi: [0.34, 0.38, 0.32, 0.44]
+  reel_active_roi: [0.91, 0.86, 0.085, 0.13]
+  reel_active_hsv:
+    lower: [32, 95, 110]
+    upper: [62, 255, 255]
+  red_hsv_low:
+    lower: [0, 125, 120]
+    upper: [10, 255, 255]
+  red_hsv_high:
+    lower: [168, 125, 120]
+    upper: [179, 255, 255]
+  full_scale_ratio: 0.025
+  ema_alpha: 0.45
+  prediction_horizon_sec: 0.14
+  warn_enter: 0.34
+  warn_exit: 0.24
+  danger_enter: 0.62
+  danger_exit: 0.36
+  pulse_on_min_ms: 95
+  pulse_on_max_ms: 190
+  pulse_off_min_ms: 38
+  pulse_off_max_ms: 85
+  max_continuous_hold_ms: 6000
+  forced_relief_ms: 110
+  red_tap_ms: 55       # 红线短按时长，毫秒（白/黄线持续长按，仅红线短按）
+  red_gap_ms: 110      # 红线刚出现或每次短按松开后的泄力间隔，毫秒
+  poll_interval_ms: 20
+  max_reel_sec: 90.0   # 大型鱼可能在 45 秒时仍在拉线，保留 F10 和失焦停止保护
+  finish_quiet_sec: 3.2
+
+settle:
+  popup_roi: [0.25, 0.12, 0.50, 0.78]
+  popup_keywords:
+    - "获得"
+    - "图鉴"
+    - "新发现"
+    - "确认"
+    - "收下"
+    - "点击继续"
+    - "Caught"
+    - "New"
+  popup_template: ""
+  enable_ocr: false
+  post_catch_clicks: 2
+  post_catch_delay_ms: 650
+  stamina_roi: [0.03, 0.04, 0.18, 0.07]
+  stamina_low_hsv:
+    lower: [0, 140, 140]
+    upper: [12, 255, 255]
+  auto_eat_food: true
+
+patrol:
+  enabled: true
+  direction: clockwise      # 面海向右 clockwise，向左 ccw
+  move_keys_cycle: ["d", "d", "a", "a"]
+  step_duration_ms: 850
+  turn_camera_dx: 140
+  scans_before_move: 3
+
+navigation:
+  route_path: assets/routes/yuanhangxing_coast_loop.json
+  map_image_path: assets/maps/yuanhangxing_island.png
+  localizer_backend: auto   # auto | map_match | odometry | beacon
+  minimap_roi: [0.81, 0.03, 0.165, 0.29]
+  minimap_world_span: 220.0
+  player_arrow_hsv:
+    lower: [0, 0, 225]
+    upper: [179, 55, 255]
+  arrow_tip_hsv:
+    lower: [15, 140, 190]
+    upper: [38, 255, 255]
+  beacon_roi: [0.08, 0.08, 0.84, 0.56]
+  beacon_hsv:
+    lower: [92, 130, 175]
+    upper: [122, 255, 255]
+  yaw_px_per_deg: 3.0
+  yaw_deadband_deg: 7.5
+  turn_only_deg: 58.0
+  max_turn_dx_per_step: 90
+  arrive_radius: 22.0
+  slow_radius: 56.0
+  use_sprint: true
+  control_interval_ms: 45
+  waypoint_timeout_sec: 35.0
+  stuck_window_sec: 1.6
+  stuck_min_dist: 7.0
+  max_unstuck_attempts: 4
+  default_spot_catches: 2
+  loop_route: true
+
+debug:
+  log_dir: logs
+  save_error_frames: true
+  save_hit_frames: false
+  draw_overlay: true
+  log_level: INFO

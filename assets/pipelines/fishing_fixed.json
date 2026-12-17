@@ -1,0 +1,102 @@
+{
+  "$schema_version": "1.0",
+  "name": "PetitPlanet_FixedFishing",
+  "description": "MAA 风格声明式管线：星布谷地定点自动钓鱼闭环（寻鱼影 -> 瞄准抛竿 -> 咬钩融合判定 -> 红线泄力收线 -> 图鉴结算跳过）",
+  "entry": "StartSession",
+  "nodes": {
+    "StartSession": {
+      "description": "初始化会话上下文并进入体力检查或鱼影扫描",
+      "recognition": "DirectHit",
+      "action": "DoNothing",
+      "post_delay_ms": 120,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "CheckStamina": {
+      "description": "检测体力槽是否见底（仅在开启 auto_eat_food 时触发补给）",
+      "recognition": "Custom",
+      "custom_recognition": "LowStaminaRecognizer",
+      "action": "Custom",
+      "custom_action": "EatFoodAction",
+      "timeout_ms": 200,
+      "post_delay_ms": 400,
+      "next": [
+        "ResumeFishing",
+        "ScanFishShadow"
+      ]
+    },
+    "ScanFishShadow": {
+      "description": "严格多帧确认水面普通/金边黑鱼影，未看见真黑影绝不下杆",
+      "recognition": "Custom",
+      "custom_recognition": "FishShadowRecognizer",
+      "action": "Custom",
+      "custom_action": "AimAndCastAction",
+      "timeout_ms": 4500,
+      "rate_limit_ms": 120,
+      "next": [
+        "WaitForBite"
+      ],
+      "on_error": [
+        "ResumeFishing",
+        "ScanFishShadow"
+      ]
+    },
+    "WaitForBite": {
+      "description": "多特征融合监测咬钩（帧差水花 + 浮漂下沉 + 咬钩UI提示）",
+      "recognition": "Custom",
+      "custom_recognition": "BiteFusionRecognizer",
+      "action": "Custom",
+      "custom_action": "HookAndTensionReelAction",
+      "timeout_ms": 22000,
+      "rate_limit_ms": 25,
+      "next": [
+        "HandleSettlement"
+      ],
+      "on_error": [
+        "RecoverRecast"
+      ]
+    },
+    "HandleSettlement": {
+      "description": "识别并跳过渔获结算/新图鉴弹窗，刷新渔获统计",
+      "recognition": "Custom",
+      "custom_recognition": "SettlementRecognizer",
+      "action": "Custom",
+      "custom_action": "SkipSettlementAction",
+      "timeout_ms": 2600,
+      "rate_limit_ms": 120,
+      "post_delay_ms": 350,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "RecoverRecast": {
+      "description": "咬钩超时或脱钩后安全收竿并重置状态",
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RecoverResetAction",
+      "post_delay_ms": 450,
+      "next": [
+        "ResumeFishing",
+        "ScanFishShadow"
+      ]
+    },
+    "ResumeFishing": {
+      "recognition": "Custom",
+      "custom_recognition": "ResumeFishingRecognizer",
+      "timeout_ms": 150,
+      "rate_limit_ms": 70,
+      "next": [
+        "WaitForBite"
+      ]
+    }
+  }
+}

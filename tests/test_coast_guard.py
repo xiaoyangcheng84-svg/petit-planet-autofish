@@ -1,0 +1,132 @@
+"""岸线和栈桥回归。输入只记录在内存中。"""
+from pathlib import Path
+import sys
+import threading
+import unittest
+from unittest.mock import MagicMock, patch
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from petit_fish.core.config import load_config
+from petit_fish.core.types import FishingStats, Frame
+from petit_fish.navigation.coastline import CoastlineVisualNavigator
+from petit_fish.platform.input_ctrl import MockInputController
+from petit_fish.vision.fish_shadow import CoastlineObservation
+from petit_fish.vision.fishing_hud import Hud
+from petit_fish.vision.pier import inspect_pier, PierView
+
+
+def shore(y=.41, water=.16, center=.54, slope=3.0):
+    return CoastlineObservation(water >= .04, water, (center,.27), y, slope)
+
+
+def ramp():
+    img = np.zeros((300,480,3), np.uint8)
+    img[:110] = (175,135,46)
+    img[110:] = (66,94,185)
+    img[74:280,300:421] = (105,155,204)
+    for y in range(98,280,18):
+        cv2.line(img, (307,y), (408,y), (61,102,143), 2)
+    return img
+
+
+class TestCoastGuard(unittest.TestCase):
+    def setUp(self):
+        self.ctx = MagicMock()
+        self.ctx.config = load_config()
+        self.ctx.is_stopped.return_value = False
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.stats = FishingStats()
+        self.ctx.input = MockInputController()
+        self.nav = CoastlineVisualNavigator(self.ctx)
+
+    def test_pier_shadow_does_not_mean_far_from_sea(self):
+        # 旧版 15:01:10 至 15:01:25 的岸线数据，海面占比在 11% 至 26% 波动。
+        samples = [(.19,.41),(.15,.41),(.26,.41),(.22,.41),(.19,.40),(.18,.42),
+                   (.23,.40),(.19,.42),(.14,.44),(.11,.40),(.20,.39),(.16,.42)]
+        for i,(ratio,y) in enumerate(samples):
+            status, _, side, key = self.nav.coast_controls(shore(y,ratio), i+.1)
+            self.assertEqual((status, side, key), ("COAST_SLIDE", True, None))
+
+    def test_waves_and_scan_interrupts_cannot_extend_forward(self):
+        forward = []
+        for i in range(120):
+            if i % 12 == 10:
+                self.nav._reset_motion()
+            ratio = [.08,.12,.17,.24,.31][i%5]
+            forward.append(self.nav.coast_controls(shore(.27,ratio), 1.+i/10)[3] == 'w')
+        self.assertTrue(any(forward))
+        self.assertLessEqual(sum(forward), 50)
+        for i in range(len(forward)-5):
+            self.assertFalse(all(forward[i:i+6]))
+
+    def test_no_third_push_against_shallows_before_sliding(self):
+        def command(t, y=.24, ratio=.11):
+            return self.nav.coast_controls(shore(y,ratio), t)[2:]
+        for t in (1., 2.35):
+            self.assertEqual(command(t), (False, 'w'))
+            self.assertEqual(command(t+.60), (False, None))
+        self.assertEqual(command(3.7), (True, None))
+        self.assertEqual(command(3.9, ratio=.04), (False, None))
+        self.assertEqual(command(4.6), (True, None))
+        self.assertEqual(command(6.), (False, 'w'))
+
+    def test_slow_frame_forces_release_and_new_key_is_safe(self):
+        released = threading.Event()
+        self.ctx.input = MockInputController(on_event=lambda op, data: released.set() if op=='key_up' else None)
+        self.nav._FORWARD_SEC = .04
+        self.nav._start_forward()
+        self.assertTrue(released.wait(1.0))
+        self.assertFalse(self.ctx.input._pressed_keys)
+        with patch("petit_fish.navigation.coastline.threading.Timer") as timer:
+            timer.side_effect = [MagicMock(), MagicMock()]
+            self.nav._start_forward()
+            old_callback = timer.call_args.args[1]
+            self.nav._release_keys()
+            self.nav._start_forward()
+            old_callback()
+            self.assertIn("w", self.ctx.input._pressed_keys)
+            self.nav._release_keys()
+            self.assertFalse(self.ctx.input._pressed_keys)
+
+    def test_deck_detector_requires_parallel_boards_on_correct_side(self):
+        im = ramp()
+        self.assertTrue(inspect_pier(im,True).visible)
+        self.assertFalse(inspect_pier(im,False).visible)
+        self.assertTrue(inspect_pier(cv2.flip(im,1),False).visible)
+        im[74:280,300:421] = (105,155,204)
+        cv2.line(im, (307,140), (408,140), (65,85,119), 2)
+        self.assertFalse(inspect_pier(im,True).visible)
+
+    def test_interrupted_bypass_does_not_keep_walking(self):
+        f = Frame(ramp())
+        self.ctx.grab_frame.side_effect = [f, None]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            self.assertFalse(self.nav._bypass_pier(inspect_pier(f.image,True)))
+        self.assertFalse(self.ctx.input._pressed_keys)
+        self.assertEqual([e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down'], ['s'])
+
+    def test_partial_view_of_deck_rechecks_during_crossing(self):
+        # 实机先看到上层码头，横移两步才看清贴近角色的栏杆。
+        def ramp_at(bottom):
+            return PierView(-4., bottom, .88, 0., bool(bottom), .032)
+        sequence = [.64, .47, .45, .93, .82, .60, .43] + [0.]*6
+        self.ctx.grab_frame.return_value = Frame(ramp())
+        self.ctx.fish_detector.extract_coastline.return_value = shore()
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+                patch("petit_fish.navigation.coastline.inspect_pier", side_effect=list(map(ramp_at, sequence))):
+            self.assertTrue(self.nav._bypass_pier(ramp_at(.64)))
+        keys = [e[2]['key'] for e in self.ctx.input.events if e[1]=='key_down']
+        self.assertEqual(keys, list("sddsssdddddd"))
+        self.assertEqual(self.nav.direction, "clockwise")
+        self.assertFalse(self.ctx.input._pressed_keys)
+
+    def test_no_retreat_onto_grass(self):
+        view = PierView(0., .9, .28, .38, True, .05)
+        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
+                patch("petit_fish.navigation.coastline.inspect_pier",return_value=view):
+            self.assertTrue(self.nav._bypass_pier(view))
+        self.assertFalse(any(e[1]=='key_down' for e in self.ctx.input.events))
+        self.assertEqual(self.nav.direction, 'ccw')

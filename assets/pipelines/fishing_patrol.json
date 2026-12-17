@@ -1,0 +1,108 @@
+{
+  "$schema_version": "1.0",
+  "name": "PetitPlanet_PatrolFishing",
+  "description": "MAA 风格声明式管线：海岸/星空街市运河巡逻钓鱼（筛选鱼影 -> 无目标自动沿岸步进与转镜）",
+  "entry": "StartSession",
+  "nodes": {
+    "StartSession": {
+      "recognition": "DirectHit",
+      "action": "DoNothing",
+      "post_delay_ms": 120,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "CheckStamina": {
+      "recognition": "Custom",
+      "custom_recognition": "LowStaminaRecognizer",
+      "action": "Custom",
+      "custom_action": "EatFoodAction",
+      "timeout_ms": 200,
+      "post_delay_ms": 400,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "ScanFishShadow": {
+      "description": "停步复核鱼影，丢失则继续沿岸搜索",
+      "recognition": "Custom",
+      "custom_recognition": "FishShadowRecognizer",
+      "action": "Custom",
+      "custom_action": "AimAndCastAction",
+      "timeout_ms": 750,
+      "rate_limit_ms": 110,
+      "next": [
+        "WaitForBite"
+      ],
+      "on_error": [
+        "PatrolMoveAndTurn"
+      ]
+    },
+    "PatrolMoveAndTurn": {
+      "description": "未发现满足筛选条件（如仅金边）的鱼影时，沿岸边移动并调整视角继续巡逻",
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "PatrolStepAction",
+      "post_delay_ms": 115,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "WaitForBite": {
+      "recognition": "Custom",
+      "custom_recognition": "BiteFusionRecognizer",
+      "action": "Custom",
+      "custom_action": "HookAndTensionReelAction",
+      "timeout_ms": 18000,
+      "rate_limit_ms": 25,
+      "next": [
+        "HandleSettlement"
+      ],
+      "on_error": [
+        "RecoverRecast"
+      ]
+    },
+    "HandleSettlement": {
+      "recognition": "Custom",
+      "custom_recognition": "SettlementRecognizer",
+      "action": "Custom",
+      "custom_action": "SkipSettlementAction",
+      "timeout_ms": 2600,
+      "rate_limit_ms": 120,
+      "post_delay_ms": 350,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "CheckStamina",
+        "ScanFishShadow"
+      ]
+    },
+    "RecoverRecast": {
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RecoverResetAction",
+      "post_delay_ms": 350,
+      "next": [
+        "PatrolMoveAndTurn"
+      ]
+    },
+    "ResumeFishing": {
+      "recognition": "Custom",
+      "custom_recognition": "ResumeFishingRecognizer",
+      "timeout_ms": 150,
+      "rate_limit_ms": 70,
+      "next": [
+        "WaitForBite"
+      ]
+    }
+  }
+}

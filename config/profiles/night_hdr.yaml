@@ -1,0 +1,29 @@
+# 暗夜 / 黄昏 / HDR 场景预设
+# 降低鱼影亮度阈值与对比度要求，放宽红线饱和度区间避免 HDR 过曝偏橘误漏
+
+fish_shadow:
+  water_hsv:
+    lower: [60, 48, 32]
+    upper: [128, 255, 238]
+  dark_v_max: 88
+  dark_contrast_delta: 16
+  gold_hsv:
+    lower: [14, 95, 130]
+    upper: [38, 255, 255]
+
+bite:
+  splash_hsv:
+    lower: [0, 0, 185]
+    upper: [179, 70, 255]
+  fused_threshold: 0.56
+
+tension:
+  red_hsv_low:
+    lower: [0, 105, 110]
+    upper: [13, 255, 255]
+  red_hsv_high:
+    lower: [165, 105, 110]
+    upper: [179, 255, 255]
+  warn_enter: 0.30
+  danger_enter: 0.56
+  danger_exit: 0.32

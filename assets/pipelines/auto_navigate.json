@@ -1,0 +1,17 @@
+{
+  "$schema_version": "1.0",
+  "name": "PetitPlanet_AutoNavigationOnly",
+  "description": "纯 BGI 风格自动寻路管线：按路径点 JSON 顺序自动定位、转向、奔跑与防卡死脱困",
+  "entry": "RunFullRoute",
+  "nodes": {
+    "RunFullRoute": {
+      "description": "依次执行路线中的全部路径点与交互动作",
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RouteRunAllAction",
+      "post_delay_ms": 150,
+      "next": [],
+      "on_error": []
+    }
+  }
+}
