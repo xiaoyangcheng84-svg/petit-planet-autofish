@@ -181,6 +181,11 @@ def segment_smooth_water(
     teal = ((hue >= 55) & (hue < 88) & (val >= 75) & (val <= 238)
             & (g-r >= 38) & (b-r >= 7) & (sat >= 65))
     green = teal & visible & (grain < .62) & (std < 1.65)
+    if navigation:
+        # 低机位的近岸碎浪反差很大。仅导航时补回高饱和连片蓝水，不扩大鱼影搜索区。
+        waves = (visible & (hue >= 92) & (hue <= 104) & (sat >= 176)
+                 & (val >= 95) & (val <= 235) & (g-r >= 45))
+        open_water |= waves & (cv2.blur(waves.astype(np.float32), (31,19)) > .62)
     seeds = open_water | green
     # 用局部覆盖率去掉散落在草丛、岩石和栏杆之间的小色块。
     density = cv2.blur(seeds.astype(np.float32), (31, 23))

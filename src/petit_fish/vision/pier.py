@@ -16,6 +16,7 @@ class PierView:
     visible: bool
     sea: float
     rail_exit: int = 0
+    dock: bool = False
 
 
 def _front_rail_exit(b: np.ndarray, g: np.ndarray, r: np.ndarray) -> int:
@@ -75,6 +76,38 @@ def _lit_ramp(b: np.ndarray, g: np.ndarray, r: np.ndarray, hue: np.ndarray) -> t
     return None
 
 
+def _dock_visible(h: np.ndarray, s: np.ndarray, v: np.ndarray) -> bool:
+    """木平台边缘和下方海水，或沿同一条边排列的蓝色浮筒。左右两侧都看。"""
+    sea = (h >= 87) & (h <= 104) & (s >= 140) & (v >= 65)
+    wood = (v >= 40) & (v < 208) & ((s < 103) | ((h < 25) & (s < 165)))
+    # 从木板向下找紧邻的水带。忽略顶栏、近岸沙地和中央人物。
+    upper = cv2.blur(wood.astype(np.float32), (9, 14))
+    lower = cv2.blur(sea.astype(np.float32), (9, 14))
+    border = ((upper[29:159] > .57) & (lower[48:178] > .46)).astype(np.uint8)
+    border[86:, 203:277] = 0
+    border = cv2.morphologyEx(border, cv2.MORPH_OPEN, np.ones((3,3),np.uint8))
+    for x,y,w,z,area in cv2.connectedComponentsWithStats(border)[2][1:]:
+        if w >= 40 and z < 1.65*w and area >= 4*w:
+            return True
+    # 侧面有浮筒时木板与海水之间存在间隔，要求至少两块且上下材质吻合。
+    blocks = ((h >= 102) & (h <= 123) & (v >= 18) & (v < 166)
+              & (s >= 114) & (s <= 238)).astype(np.uint8)
+    blocks[:32] = blocks[170:] = 0
+    blocks[115:,203:277] = 0
+    blocks = cv2.morphologyEx(blocks, cv2.MORPH_OPEN, np.ones((3,3),np.uint8))
+    found = []
+    for x,y,w,z,area in cv2.connectedComponentsWithStats(blocks)[2][1:]:
+        if not (17 <= w <= 92 and 9 <= z <= 44 and 1.05 <= w/z <= 4 and area > .32*w*z):
+            continue
+        if wood[y-17:y,x:x+w].mean() < .23 or sea[y+z:y+z+19,x:x+w].mean() < .17:
+            continue
+        cx, cy = x+w/2, y+z/2
+        if any(24 <= abs(cx-u) <= 117 and abs(cy-t) <= .5*abs(cx-u)+4 for u,t in found):
+            return True
+        found.append((cx,cy))
+    return False
+
+
 def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> PierView:
     """把行进方向统一到右侧。近岸单条浪线、木箱边缘不能作为坡道。"""
     im = cv2.resize(image, (480, 300), interpolation=cv2.INTER_AREA)
@@ -100,12 +133,13 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     exit_side = _front_rail_exit(b_ch, g_ch, r_ch) if grass < .12 and sand >= .22 else 0
     if not right:
         exit_side = -exit_side
-    empty = PierView(0., 0., sand, grass, False, sea, exit_side)
+    dock = _dock_visible(h, s, v)
+    empty = PierView(0., 0., sand, grass, False, sea, exit_side, dock)
     if sand >= .24 and grass < .12 and (tracking or sea > .009):
         lit = _lit_ramp(b_ch, g_ch, r_ch, h)
         if lit is not None:
             angle, bottom = lit
-            return PierView(angle if right else -angle, bottom, sand, grass, True, sea, exit_side)
+            return PierView(angle if right else -angle, bottom, sand, grass, True, sea, exit_side, dock)
     # 严格要求暖木色（R > G > B 且排除海面青绿反光），防止黄昏夕阳水波纹误判为木栈桥板缝
     wood = (
         (h >= 12)
@@ -158,4 +192,4 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
         else:
             return empty
     angle = float(np.median(angles[good])) * (1 if right else -1)
-    return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea, exit_side)
+    return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea, exit_side, dock)

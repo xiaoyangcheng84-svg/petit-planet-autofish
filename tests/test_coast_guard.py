@@ -182,7 +182,24 @@ class TestCoastGuard(unittest.TestCase):
         clear = PierView(0.,0.,.7,0.,False,.20)
         for dt,view in [(-2.,clear),(-1.,wall),(1.,wall),(2.,clear),(2.3,wall),(3.,clear),(4.,clear)]:
             self.assertFalse(self.nav._bridge_pending(view,t+dt,False))
-        self.assertTrue(self.nav._bridge_pending(wall,t+4.2,False))
+        self.assertFalse(self.nav._bridge_pending(wall,t+4.2,False))
+        for j in range(9):
+            self.assertFalse(self.nav._bridge_pending(clear,t+5.+j*.2,True))
+        self.assertTrue(self.nav._bridge_pending(wall,t+7.,False))
+
+    def test_floating_pier_before_ramp(self):
+        img = np.full((300,480,3),(150,105,6),np.uint8)
+        img[185:] = (60,43,69)
+        self.assertFalse(inspect_pier(img,True).dock)
+        img[42:89,30:175] = (83,115,157)
+        for right in (True,False):
+            self.assertTrue(inspect_pier(img,right).dock)
+        self.ctx.is_live = True
+        self.ctx.skip_fish_until = 0.
+        self.ctx.grab_frame.side_effect = [Frame(img),Frame(img),None]
+        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY):
+            self.nav.patrol_step_until_fish()
+        self.assertEqual(self.nav.direction, "ccw")
 
     def test_single_frame_and_interruption_never_commit_turn(self):
         self.ctx.is_live = True
@@ -205,8 +222,9 @@ class TestCoastGuard(unittest.TestCase):
         self.nav._turn_back(bridge=True)
         self.assertFalse(self.ctx.input._pressed_keys)
         self.assertEqual(self.nav.coast_controls(shore(.27),self.nav._forward_allowed-.3)[2:],(False,None))
-        self.assertFalse(self.nav._bridge_ahead(PierView(0.,.9,.28,.38,True,.05)))
-        self.assertFalse(self.nav._bridge_ahead(PierView(0.,.29,.84,0.,True,.24)))
+        self.assertTrue(self.nav._bridge_ahead(PierView(0.,.9,.28,.38,True,.05)))
+        self.assertTrue(self.nav._bridge_ahead(PierView(0.,.29,.84,0.,True,.24)))
+        self.assertFalse(self.nav._bridge_ahead(PierView(0.,.29,.84,0.,False,.24)))
 
     def test_lamps_and_blue_post_recover_occluded_planks(self):
         img = np.full((300,480,3), (65,43,71),np.uint8)

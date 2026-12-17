@@ -50,6 +50,7 @@ class CoastlineVisualNavigator:
         self._pier_cooldown = 0.
         self._pier_latched = False
         self._pier_clear_since: float | None = None
+        self._pier_travel = 0.
         self._push_history: list[tuple[float, float, np.ndarray]] = []
         self._recent_shore: tuple[float, float] | None = None
         self._slide_start_y = 0.
@@ -191,22 +192,25 @@ class CoastlineVisualNavigator:
         return matches >= 2
 
     @staticmethod
-    def _bridge_ahead(view: PierView, tracking: bool = False) -> bool:
-        if view.grass >= .12 or view.sand < .22:
-            return False
-        return bool(view.rail_exit or (view.visible and view.bottom >= .46
-                                       and (view.sea > .009 or tracking)))
+    def _bridge_ahead(view: PierView) -> bool:
+        # 码头、浮筒、护栏或桥板出现即折返，无需等桥口靠近人物。
+        return bool(view.dock or view.rail_exit or view.visible)
 
-    def _bridge_pending(self, view: PierView, now: float, tracking: bool) -> bool:
-        """同一座桥只折返一次。桥离开视野一段时间后才重新允许触发。"""
-        seen = self._bridge_ahead(view, tracking or self._pier_latched)
+    def _bridge_pending(self, view: PierView, now: float, moving: bool) -> bool:
+        """折返后累计无桥且正在沿岸侧移的时间，暂停和原地转镜不能解除锁定。"""
+        seen = self._bridge_ahead(view)
         if self._pier_latched:
             if seen:
                 self._pier_clear_since = None
-            elif self._pier_clear_since is None:
+                self._pier_travel = 0.
+            elif not moving:
+                self._pier_clear_since = None
+            else:
+                if self._pier_clear_since is not None:
+                    self._pier_travel += min(.25, max(0., now-self._pier_clear_since))
                 self._pier_clear_since = now
-            elif now - self._pier_clear_since >= .75 and now >= self._pier_cooldown:
-                self._pier_latched = False
+                if self._pier_travel >= 1.25 and now >= self._pier_cooldown:
+                    self._pier_latched = False
             return False
         return seen and now >= self._pier_cooldown
 
@@ -232,15 +236,16 @@ class CoastlineVisualNavigator:
         if bridge:
             self._pier_latched = True
             self._pier_clear_since = None
+            self._pier_travel = 0.
         else:
             self.context.stats.unstuck_recoveries += 1
         self.context.publish_state()
-        logger.info("%s，沿原岸折返 %s", "遇到木桥" if bridge else "靠岸反复受阻", side)
+        logger.info("%s，沿原岸折返 %s", "看到桥或码头" if bridge else "靠岸反复受阻", side)
         now = time.perf_counter()
         self._pier_cooldown = now + 3.
         self._forward_allowed = max(self._forward_allowed, now + 1.25)
         self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.25)
-        return self._hold_keys([side], .48, with_sprint=False)
+        return self._hold_keys([side], .72 if bridge else .48, with_sprint=False)
 
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
     _FORWARD_SEC = .48
@@ -454,7 +459,7 @@ class CoastlineVisualNavigator:
                 view = None
                 if self.context.is_live:
                     view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
-                    if self._bridge_pending(view, now, bool(pier_streak)):
+                    if self._bridge_pending(view, now, moving_strafe and self._last_status in ("COAST_RUN", "COAST_SLIDE")):
                         self._release_keys()
                         self._reset_motion()
                         moving_strafe = sprinting = False
@@ -543,7 +548,8 @@ class CoastlineVisualNavigator:
                 status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
                 if obs.has_water and obs.coast_y_center_norm >= self._NEAR:
                     self._push_history.clear()
-                elif (view is not None and now >= self._pier_cooldown and want_adjust == self.cfg.move_forward_key and adjust_key is None
+                elif (view is not None and not self._pier_latched and now >= self._pier_cooldown
+                      and want_adjust == self.cfg.move_forward_key and adjust_key is None
                       and view.sand >= .24 and view.grass < .12 and obs.water_ratio < .25
                       and self._repeat_approach(frame, now, obs.coast_y_center_norm)):
                     moving_strafe = sprinting = False
