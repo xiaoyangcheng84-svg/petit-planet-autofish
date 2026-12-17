@@ -158,6 +158,45 @@ class TestCoastGuard(unittest.TestCase):
         self.assertEqual(self.nav.direction, "clockwise")
         self.assertFalse(self.ctx.input._pressed_keys)
 
+    def test_side_rail_needs_lights_and_blue_board(self):
+        img = np.full((300,480,3), (65,43,71), np.uint8)
+        for x, y in [(69,174),(141,148),(211,123)]:
+            cv2.ellipse(img,(x,y),(4,2),0,0,360,(156,219,255),-1)
+        self.assertEqual(inspect_pier(img, True).rail_exit, 0)
+        cv2.line(img, (55,204), (223,143), (150,94,47), 34)
+        for right in (True,False):
+            self.assertEqual(inspect_pier(img,right).rail_exit, 1)
+            self.assertEqual(inspect_pier(cv2.flip(img,1),right).rail_exit, -1)
+
+    def test_repeated_push_survives_check_sea_releases(self):
+        f = Frame(ramp())
+        for t in [1., 2.4]:
+            self.assertFalse(self.nav._repeat_approach(f, t, .28))
+            self.nav._reset_motion()
+        self.assertFalse(self.nav._repeat_approach(f, 4., .37))
+        self.assertTrue(self.nav._repeat_approach(f, 5.5, .26))
+        self.assertFalse(self.nav._repeat_approach(f, 15., .26))
+
+    def test_rail_retreat_brakes_before_turn_and_blocks_reentry(self):
+        self.ctx.grab_frame.return_value = Frame(ramp())
+        self.ctx.skip_fish_until = 0.
+        self.ctx.fish_detector.extract_coastline.return_value = shore(.42, .36)
+        wall = PierView(0., 0., .41, 0., False, .09, -1)
+        clear = PierView(0., 0., .55, 0., False, .21)
+        with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier",side_effect=[wall,clear,clear]):
+            self.assertTrue(self.nav._leave_corner(wall))
+        self.assertEqual(self.nav.direction, "ccw")
+        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],list("ssa"))
+        self.assertFalse(self.ctx.input._pressed_keys)
+        self.assertEqual(self.nav.coast_controls(shore(.27),self.nav._forward_allowed-.3)[2:],(False,None))
+
+    def test_rail_retreat_stops_if_hud_is_lost(self):
+        self.ctx.grab_frame.return_value = None
+        self.assertFalse(self.nav._leave_corner(PierView(0.,0.,.45,0.,False,.08,1)))
+        self.assertFalse(self.ctx.input._pressed_keys)
+        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"],["s"])
+
     def test_pier_uses_measured_progress_beyond_four_back_steps(self):
         # 19:59:18 的前五次实测值。后续模拟桥口遮住海面，跨过后桥出现在另一侧。
         for direction, key in (("clockwise", "d"), ("ccw", "a")):

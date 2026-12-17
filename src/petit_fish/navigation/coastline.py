@@ -48,6 +48,7 @@ class CoastlineVisualNavigator:
         self._last_approach: tuple[float, float, int] | None = None
         self._slide_until = 0.
         self._pier_cooldown = 0.
+        self._push_history: list[tuple[float, float, np.ndarray]] = []
         self._recent_shore: tuple[float, float] | None = None
         self._slide_start_y = 0.
         self._back_allowed = 0.
@@ -178,6 +179,81 @@ class CoastlineVisualNavigator:
             return True
         return self._hold_keys([side], .34, with_sprint=False)
 
+    def _repeat_approach(self, frame: Frame, now: float, y: float) -> bool:
+        """比较每次实际按下前进键时的位置。中途松键、短移和扫描不清空记录。"""
+        sig = self._scene_signature(frame.image)
+        recent = [(t, level, anchor) for t, level, anchor in self._push_history if now-t < 8.]
+        matches = sum(1 for t, level, anchor in recent if now-t > 1.
+                      and abs(y-level) < .055 and self._scene_similarity(anchor, sig) >= .80)
+        self._push_history = recent[-4:] + [(now, y, sig)]
+        return matches >= 2
+
+    def _leave_corner(self, view: PierView) -> bool:
+        """栏杆与平台交角里先退出凹角，再转向远离栏杆的一侧。"""
+        self._release_keys()
+        self._reset_motion()
+        self._push_history.clear()
+        self._last_approach = self._recent_shore = None
+        self._slide_until = self._slope = 0.
+        self._returning = True
+        self._seek_steps = self._water_streak = 0
+        self._seek_origin = None
+        self._left_origin = False
+        rail = view.rail_exit
+        sign = rail or (-1 if self.direction == "clockwise" else 1)
+        self.direction = "clockwise" if sign > 0 else "ccw"
+        self._last_sea_side = sign
+        side = self.cfg.move_right_key if sign > 0 else self.cfg.move_left_key
+        self.context.character_facing = "unknown"
+        self._last_status = self.context.stats.current_state = "LEAVE_CORNER"
+        self.context.stats.unstuck_recoveries += 1
+        self.context.publish_state()
+        logger.info("退出夹角 原因=%s 离开方向=%s", "近侧桥栏" if view.rail_exit else "短步反复回到原位", side)
+
+        def probe():
+            if not self.context.wait_interruptible(.13) or self.context.is_stopped():
+                return None
+            frame = self.context.grab_frame()
+            if frame is None or classify_hud(frame) != Hud.READY:
+                return None
+            return frame
+
+        # 镜头朝向角落时斜走会撞上另一面墙，先单独松开前进并后退。
+        for _ in range(2 if view.rail_exit else 1):
+            if view.grass >= .12 or view.sand < .22:
+                break
+            if self.context.is_stopped() or not self._hold_keys([self.cfg.move_back_key], .34, with_sprint=False):
+                return False
+            f = probe()
+            if f is None:
+                return False
+            view = inspect_pier(f.image, sign > 0)
+            if not view.rail_exit:
+                break
+
+        # 只有已确认的桥边才作较大角度的转向。逐步复核，绝不沿旧方向继续按 W。
+        for _ in range(5 if rail else 1):
+            if self.context.is_stopped():
+                return False
+            self.context.input.move_relative(sign * min(76, self.cfg.max_turn_dx_per_step), 0)
+            f = probe()
+            if f is None:
+                return False
+            view = inspect_pier(f.image, sign > 0)
+            obs = self.context.fish_detector.extract_coastline(f)
+            if not view.rail_exit and obs.has_water and obs.water_ratio >= .18 and abs(obs.water_center_norm[0]-.53) < .17:
+                break
+        if (not view.rail_exit and not view.visible and view.grass < .12 and view.sand >= .34
+                and obs.has_water and obs.water_ratio >= .08 and not self.context.is_stopped()):
+            if not self._hold_keys([side], .32, with_sprint=False):
+                return False
+        now = time.perf_counter()
+        self._forward_allowed = max(self._forward_allowed, now + 1.1)
+        self._pier_cooldown = now + 1.2
+        self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.1)
+        logger.info("退出夹角复核 栏杆=%s 海面=%.0f%%", bool(view.rail_exit), obs.water_ratio*100)
+        return True
+
     def _bypass_pier(self, view: PierView, frame: Frame | None = None) -> bool:
         """坡道位于横移方向时，沿栏杆退到沙滩入口、横穿，再靠近水线。"""
         self._release_keys()
@@ -193,6 +269,7 @@ class CoastlineVisualNavigator:
         self.context.stats.current_state = "BYPASS_PIER"
         self.context.stats.unstuck_recoveries += 1
         self.context.publish_state()
+        self._push_history.clear()
         self._last_status = "BYPASS_PIER"
         logger.info("栈桥绕行开始 方向=%s 板缝角度=%.1f 下沿=%.2f", side, view.angle, view.bottom)
 
@@ -515,6 +592,7 @@ class CoastlineVisualNavigator:
         sprinting = False
         adjust_key: str | None = None
         pier_streak = 0
+        rail_side = 0
         fish_streak = 0
         last_fish_pt: tuple[int, int] | None = None
 
@@ -535,8 +613,26 @@ class CoastlineVisualNavigator:
                     return False
 
                 # 栈桥遮挡海面会造成水域重心跳动。先检查行进方向上连续出现的板缝。
+                view = None
                 if self.context.is_live and now >= self._pier_cooldown:
                     view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
+                    if view.rail_exit:
+                        self._release_keys()
+                        self._reset_motion()
+                        moving_strafe = sprinting = False
+                        adjust_key = last_fish_pt = None
+                        fish_streak = pier_streak = 0
+                        if rail_side != view.rail_exit:
+                            rail_side = view.rail_exit
+                            if not self.context.wait_interruptible(.12):
+                                return False
+                            continue
+                        rail_side = 0
+                        if not self._leave_corner(view):
+                            return False
+                        strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+                        continue
+                    rail_side = 0
                     near_ramp = (view.visible and view.bottom > .55 and view.grass < .12
                                  and view.sand >= .24 and (view.sea > .009 or pier_streak > 0))
                     pier_streak = pier_streak + 1 if near_ramp else 0
@@ -627,6 +723,18 @@ class CoastlineVisualNavigator:
                 # 2. 提取实时海面与海岸线几何，采用「面海切线横跑 + 岸线斜率跟转 + 距海自动调节」
                 now = time.perf_counter()
                 status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
+                if obs.has_water and obs.coast_y_center_norm >= self._NEAR:
+                    self._push_history.clear()
+                elif (view is not None and want_adjust == self.cfg.move_forward_key and adjust_key is None
+                      and view.sand >= .24 and view.grass < .12 and obs.water_ratio < .25
+                      and self._repeat_approach(frame, now, obs.coast_y_center_norm)):
+                    moving_strafe = sprinting = False
+                    adjust_key = last_fish_pt = None
+                    fish_streak = 0
+                    if not self._leave_corner(view):
+                        return False
+                    strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+                    continue
                 if status == "SEEK_SEA" and turn_dx:
                     self._check_sweep(frame.image)
                     if self._seek_steps >= self._MAX_SEARCH_STEPS:

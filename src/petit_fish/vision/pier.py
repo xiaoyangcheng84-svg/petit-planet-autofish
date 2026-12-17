@@ -15,6 +15,38 @@ class PierView:
     grass: float
     visible: bool
     sea: float
+    rail_exit: int = 0
+
+
+def _front_rail_exit(b: np.ndarray, g: np.ndarray, r: np.ndarray) -> int:
+    """近距离侧看桥身时板缝接近竖直。用桥灯和下方蓝色栏板确定离开方向。"""
+    lamps = ((r > 220) & (g > 170) & (r-b > 27) & (r > g+2)).astype(np.uint8)
+    lamps[:70] = lamps[215:] = 0
+    _, _, stats, _ = cv2.connectedComponentsWithStats(lamps)
+    if len(stats) < 3 or len(stats) > 100:
+        return 0
+    blue = (b > 76) & (b-g > 19) & (g-r > 15)
+    points = []
+    for x, y, w, h, area in stats[1:]:
+        if not (6 <= area <= 110 and 4 <= w <= 17 and 2 <= h <= 11):
+            continue
+        u, v = int(x+w//2), int(y+h//2)
+        if 18 <= u < 462 and blue[v+9:v+44, u-7:u+8].mean() > .48:
+            points.append((u, v))
+    # 两端必须由同一条栏杆相连，避免把任务图标和水中高光拼成桥灯。
+    points.sort()
+    for i, (x, y) in enumerate(points):
+        for u, v in points[i+1:]:
+            if u-x < 58 or u-x > 205 or max(y,v) < 128 or u < 135 or x > 345:
+                continue
+            slope = (v-y)/(u-x)
+            if abs(slope) > .85:
+                continue
+            cols = np.arange(x,u,4)
+            rows = np.rint(y+(cols-x)*slope).astype(int)
+            if blue[rows[:,None]+np.arange(14,35), cols[:,None]].mean() > .58:
+                return (1 if slope < 0 else -1) if abs(slope) > .10 else (1 if x+u < 480 else -1)
+    return 0
 
 
 def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> PierView:
@@ -39,7 +71,10 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     sea_mask[:102, :115] = 0
     sea_mask[120:, 207:273] = 0
     sea = float(cv2.morphologyEx(sea_mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)).mean())
-    empty = PierView(0., 0., sand, grass, False, sea)
+    exit_side = _front_rail_exit(b_ch, g_ch, r_ch) if grass < .12 and sand >= .22 else 0
+    if not right:
+        exit_side = -exit_side
+    empty = PierView(0., 0., sand, grass, False, sea, exit_side)
     # 严格要求暖木色（R > G > B 且排除海面青绿反光），防止黄昏夕阳水波纹误判为木栈桥板缝
     wood = (
         (h >= 12)
@@ -92,4 +127,4 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
         else:
             return empty
     angle = float(np.median(angles[good])) * (1 if right else -1)
-    return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea)
+    return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea, exit_side)
