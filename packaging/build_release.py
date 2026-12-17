@@ -71,6 +71,7 @@ def main() -> int:
     copy_tree(PROJECT_ROOT / "assets", app_dir / "assets")
     (app_dir / "logs").mkdir(exist_ok=True)
     shutil.copy2(PROJECT_ROOT / "README.md", app_dir / "README.md")
+    shutil.copy2(PROJECT_ROOT / "LICENSE", app_dir / "LICENSE")
 
     # 可执行文件已带 UAC 清单。
     quick_guide = app_dir / "使用必读.txt"
@@ -84,7 +85,8 @@ def main() -> int:
         "6. 先转镜，再向前迈步回正，按浮漂实际位移调整拖动速度。近岸采用短步，木栈桥处退到沙滩入口绕行。连续受阻会沿岸折返。\n"
         "   移动过头请调低抛竿拖动灵敏度，太慢请调高（默认 0.58，启动时生效）。\n"
         "7. 低体力（右下角出现橙红色数字与 Z 图标）默认自动按 Z 吃食物；若食物耗尽弹出选择栏会自动按 Esc 关闭。\n"
-        "8. 日志位于 logs 目录。地图和未知界面会等待，关闭后自动重新扫描。\n",
+        "8. 寻海时会限制转镜次数。显示“已停转，请对准海面”时已松键，手动将镜头对准海面后可自动继续。\n"
+        "9. 日志位于 logs 目录。地图和未知界面会等待，关闭后自动重新扫描。\n",
         encoding="utf-8-sig",
     )
 

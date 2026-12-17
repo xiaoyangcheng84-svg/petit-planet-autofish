@@ -618,6 +618,7 @@ class AutoFishGUI:
                           "ScanFishShadow":"扫描鱼影", "WaitForBite":"等候咬钩", "PatrolMoveAndTurn":"沿岸巡逻",
                           "HandleSettlement":"核对渔获", "RecoverRecast":"收竿重置", "WAIT_HUD":"请关地图并持竿",
                           "REELING":"收线", "CASTING":"瞄准抛竿", "SEEK_SEA":"转镜找海", "FACE_SEA":"转向海面",
+                          "CHECK_SEA":"复核海面", "WAIT_SEA":"已停转，请对准海面",
                           "STEP_SEA":"靠近岸边", "STEP_LAND":"后退调整", "COAST_RUN":"沿岸巡逻"}
                 self.stat_state.set(labels.get(name, name))
                 self.stat_catches.set(f"{p.get('catches', 0)} (金边 {p.get('gold_catches', 0)})")

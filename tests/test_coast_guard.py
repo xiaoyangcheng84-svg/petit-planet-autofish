@@ -123,6 +123,28 @@ class TestCoastGuard(unittest.TestCase):
         self.assertEqual(self.nav.direction, "clockwise")
         self.assertFalse(self.ctx.input._pressed_keys)
 
+    def test_search_is_bounded_and_waits_for_confirmed_water(self):
+        lost = shore(.5, 0.)
+        for i in range(65):
+            if i % 7 == 0:
+                self.nav._reset_motion()
+            status, dx, side, key = self.nav.coast_controls(lost, 1.+i*.25)
+            self.assertFalse(side)
+            self.assertIsNone(key)
+        self.assertEqual((status, dx), ("WAIT_SEA", 0))
+        self.assertEqual(self.nav.coast_controls(shore(), 18.)[0], "CHECK_SEA")
+        self.assertEqual(self.nav.coast_controls(lost, 18.3)[0], "WAIT_SEA")
+        self.assertEqual(self.nav.coast_controls(shore(), 19.)[0], "CHECK_SEA")
+        self.assertEqual(self.nav.coast_controls(shore(), 19.2)[0], "COAST_SLIDE")
+
+    def test_camera_returns_to_start_ends_search(self):
+        rng = np.random.default_rng(7)
+        start = rng.integers(0,256,(300,480,3),dtype=np.uint8)
+        for i in range(9):
+            self.nav.coast_controls(shore(.5, 0.), 1.+i*.25)
+            self.nav._check_sweep(start if i in (0,8) else 255-start)
+        self.assertEqual(self.nav.coast_controls(shore(.5, 0.), 4.), ("WAIT_SEA", 0, False, None))
+
     def test_no_retreat_onto_grass(self):
         view = PierView(0., .9, .28, .38, True, .05)
         with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY), \

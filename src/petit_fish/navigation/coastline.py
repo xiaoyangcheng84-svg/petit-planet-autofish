@@ -49,8 +49,10 @@ class CoastlineVisualNavigator:
         self._slide_until = 0.
         self._pier_cooldown = 0.
         self._pier_exit = 0.
-        self._seek_sea_since: float | None = None
-        self._last_seek_warn = 0.
+        self._seek_steps = 0
+        self._water_streak = 0
+        self._seek_origin = None
+        self._left_origin = False
         self._timer_lock = threading.Lock()
         self._forward_timer: threading.Timer | None = None
 
@@ -344,15 +346,56 @@ class CoastlineVisualNavigator:
             return "COAST_SLIDE", dx, True, None
         return "CHECK_SEA", dx, False, None
 
+    _MAX_SEARCH_STEPS = 42
+
+    def _look_for_sea(self, obs, now: float, limit: int):
+        """只在失去海面时调用。跨巡逻节点累计转镜，避免反复从头开始。"""
+        self._returning = True
+        self._slope = 0.
+        self._water_streak = 0
+        if self._seek_steps >= self._MAX_SEARCH_STEPS:
+            return "WAIT_SEA", 0, False, None
+        if now - self._last_turn < .17:
+            return "SEEK_SEA", 0, False, None
+        # 信号很弱时只用其方位，绝不依赖它判断可以前进。
+        if obs.has_water and abs(obs.water_center_norm[0]-.5) > .12:
+            self._last_sea_side = 1 if obs.water_center_norm[0] > .5 else -1
+        self._last_turn = now
+        self._seek_steps += 1
+        return "SEEK_SEA", self._last_sea_side * limit, False, None
+
+    def _check_sweep(self, image: np.ndarray) -> None:
+        """画面重新回到初始方向或镜头根本没有移动时，提前结束搜索。"""
+        if self._seek_steps >= self._MAX_SEARCH_STEPS:
+            return
+        current = self._scene_signature(image)
+        if self._seek_origin is None:
+            self._seek_origin = current
+            return
+        similarity = self._scene_similarity(self._seek_origin, current)
+        if similarity < .65:
+            self._left_origin = True
+        if (self._left_origin and self._seek_steps >= 8 and similarity > .92
+                or not self._left_origin and self._seek_steps >= 6 and similarity > .986):
+            self._seek_steps = self._MAX_SEARCH_STEPS
+
     def _coast_plan(self, obs, now: float) -> tuple[str, int, bool, str | None]:
         limit = self.cfg.max_turn_dx_per_step
         if not obs.has_water or obs.water_ratio < .048:
-            self._returning = True
-            self._slope = 0.
-            if now - self._last_turn < .13:
-                return "SEEK_SEA", 0, False, None
-            self._last_turn = now
-            return "SEEK_SEA", self._last_sea_side * limit, False, None
+            return self._look_for_sea(obs, now, limit)
+
+        if self._seek_steps:
+            self._water_streak += 1
+            # 浅滩浪花闪烁一帧时允许继续之前的横移，靠岸前进仍需复核。
+            brief_wave = self._seek_steps == 1 and now < self._slide_until and obs.water_ratio >= .10
+            if self._water_streak < 2 and not brief_wave:
+                return "CHECK_SEA", 0, False, None
+            # 偶尔闪过的边缘亮斑不应让搜索预算重新计数。
+            if (obs.water_ratio >= .10 and abs(obs.water_center_norm[0]-.53) <= .19) or self._water_streak >= 4:
+                self._seek_steps = 0
+                self._seek_origin = None
+                self._left_origin = False
+                self._water_streak = 0
 
         offset = obs.water_center_norm[0] - .53
         if abs(offset) > .085:
@@ -505,22 +548,26 @@ class CoastlineVisualNavigator:
                     status, turn_dx, want_strafe, want_adjust = "PIER_EXIT", 0, True, None
                 else:
                     status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
+                if status == "SEEK_SEA" and turn_dx:
+                    self._check_sweep(frame.image)
+                    if self._seek_steps >= self._MAX_SEARCH_STEPS:
+                        status, turn_dx = "WAIT_SEA", 0
                 if status != self._last_status:
+                    if status == "WAIT_SEA":
+                        logger.warning("寻海已停止转镜并松键。将镜头对准海面，确认水域后自动继续")
                     logger.info("沿岸 %s 海面=%.0f%% 岸线高度=%.2f 斜率=%.1f", status,
                                 obs.water_ratio*100, obs.coast_y_center_norm, obs.coast_slope_deg)
                     self._last_status = status
                     self.context.stats.current_state = status
                     self.context.publish_state()
-                if status == "SEEK_SEA":
-                    if self._seek_sea_since is None:
-                        self._seek_sea_since = now
-                    elif now - self._seek_sea_since >= 4.5 and now - self._last_seek_warn >= 8.0:
-                        self._last_seek_warn = now
-                        logger.warning(
-                            "连续转镜未发现海面，请确认角色位于海边、未开启系统护眼/偏色滤镜，且软件窗口未遮挡游戏画面"
-                        )
-                else:
-                    self._seek_sea_since = None
+                if status == "WAIT_SEA":
+                    self._release_keys()
+                    moving_strafe = sprinting = False
+                    adjust_key = None
+                    self._reset_motion()
+                    if not self.context.wait_interruptible(.28):
+                        return False
+                    continue
 
                 # 更新横向巡航按键并记录角色朝向供抛竿前对齐修正
                 if want_strafe and not moving_strafe:

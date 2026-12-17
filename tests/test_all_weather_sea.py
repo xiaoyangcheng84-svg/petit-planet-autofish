@@ -147,6 +147,47 @@ class TestAllWeatherSea(unittest.TestCase):
         self.assertTrue(res_single.hit, "Real dark night single fish must still be detected")
         self.assertLess(abs(res_single.detail["best"].center[0] - 420), 30)
 
+    def test_blue_grass_and_wet_sand_at_night_are_not_water(self):
+        rng = np.random.default_rng(27)
+        for grass, sand in [((93, 116, 36), (65, 46, 63)), ((99, 105, 74), (78, 64, 118))]:
+            img = np.full((600, 960, 3), grass, np.uint8)
+            img[277:330] = (67, 54, 35)   # 暗蓝过渡带
+            img[330:] = sand
+            noise = rng.normal(0, 4, (277,960,1))
+            img[:277] = np.clip(img[:277] + noise, 0, 255)
+            cv2.ellipse(img, (322, 171), (22, 13), 0, 0, 360, (57, 60, 21), -1)
+            f = Frame(img)
+            self.assertFalse(self.det.detect(f).hit)
+            self.assertFalse(self.det.extract_coastline(f).has_water)
+            self.assertFalse(self.det.extract_coastline(Frame(img)).has_water)
+
+    def test_dim_fish_against_flat_water_and_grass_reflections(self):
+        for sea, shadow in [((115,85,0),(107,69,12)), ((48,39,12),(41,31,9)),
+                            ((70,54,22),(61,45,18)), ((112,87,60),(91,68,38))]:
+            with self.subTest(sea=sea):
+                img = np.full((600,960,3), sea, np.uint8)
+                img[295:] = (57,41,60)
+                self.assertFalse(self.det.detect(Frame(img)).hit)
+                cv2.ellipse(img, (320,185), (21,9), 25, 0, 360, shadow, -1)
+                best = self.det.detect(Frame(img)).detail.get("best")
+                self.assertIsNotNone(best)
+                self.assertLess(abs(best.center[0]-320), 6)
+                self.assertEqual(best.label, "fish_shadow")
+
+    def test_night_shore_does_not_expand_into_sand(self):
+        img = np.full((600,960,3), (116,86,0), np.uint8)
+        img[258:305] = (91,102,9)
+        img[305:336] = (183,116,64)
+        img[336:] = (64,47,63)
+        for x in range(110,820,40):
+            cv2.ellipse(img,(x,280),(13,6),0,0,360,(84,81,4),-1)
+        frame = Frame(img)
+        self.assertFalse(self.det.detect(frame).hit)
+        obs = self.det.extract_coastline(frame)
+        self.assertTrue(obs.has_water)
+        self.assertLess(obs.coast_y_center_norm,.55)
+        self.assertEqual(np.count_nonzero(obs.water_mask[350-obs.roi_offset.y:]), 0)
+
     def test_lumpy_dusk_seagrass_flat_never_treated_as_fishable_sea(self) -> None:
         # Dusk underwater seagrass/grass patch (H≈77, S≈110, V≈126, B-G≈-22, isotropic textured tufts across frame)
         rng = np.random.default_rng(42)

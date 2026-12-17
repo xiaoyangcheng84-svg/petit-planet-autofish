@@ -47,13 +47,17 @@ def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point |
     r = 104
     crop = _patch(frame, previous, r, r)
     h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
-    sea = (h >= 86) & (h <= 115) & (s > 130) & (v > 42) & (v < 202)
+    sea = (h >= 86) & (h <= 119) & (s > 74) & (v > 27) & (v < 225)
     if np.count_nonzero(sea) < sea.size * 0.34:
         return None
     med = int(np.median(v[sea]))
-    drop = max(8, round(med * 0.078))
+    drop = max(5, round(med * 0.078))
     smooth = cv2.blur(np.where(sea, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
-    core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(7, drop - 2))
+    core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(4, drop - 2))
+    if med < 162 and np.median(s[sea]) >= 228:
+        # 夜间已锁定鱼影进入拖竿近景后，允许鱼尾在低对比度下继续参与跟踪。
+        core |= sea & (h >= 99) & (h <= 113) & (s >= 154) & (s < 243) & (v <= med-5)
+        core = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3,3), np.uint8)) > 0
     _, _, stats, centers = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     parts = []
     for j, (_, _, w, ht, area) in enumerate(stats):

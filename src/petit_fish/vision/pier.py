@@ -27,28 +27,14 @@ def inspect_pier(image: np.ndarray, right: bool) -> PierView:
     g_ch = im[:, :, 1].astype(np.int16)
     r_ch = im[:, :, 2].astype(np.int16)
     ground = np.s_[207:278, 94:386]
-    sand = float(np.mean(((h <= 19) | (h >= 173))[ground] & (s[ground] > 60) & (v[ground] > 65)))
-    grass = float(np.mean((h[ground] > 30) & (h[ground] < 81) & (s[ground] > 66) & ((b_ch[ground] - r_ch[ground]) < 0)))
-    # 检查桥下阴影中的窄水带（兼容白天青蓝与黄昏/夜晚海色），避免背对海面时把同一座桥重新识别为前方路障。
-    sea_mask = (
-        (
-            (h >= 80)
-            & (h <= 128)
-            & (s > 52)
-            & (v > 36)
-            & (v < 238)
-            & ((b_ch - r_ch) >= 18)
-        )
-        | (
-            (h >= 58)
-            & (h <= 86)
-            & (s >= 65)
-            & (v >= 78)
-            & (v <= 238)
-            & ((g_ch - r_ch) >= 40)
-            & ((b_ch - r_ch) >= 12)
-        )
-    ).astype(np.uint8)
+    # 夜里沙地呈低饱和紫色，草地则会偏青；不要把草地当成栈桥出口的水带。
+    night_sand = (h >= 132) & (h < 171) & (s >= 34) & (s < 110) & (v >= 32) & (v < 102)
+    day_sand = ((h <= 19) | (h >= 173)) & (s > 60) & (v > 65)
+    sand = float(np.mean((day_sand | night_sand)[ground]))
+    grass = float(np.mean(((h > 30) & (h < 86) & (s > 66) & (g_ch > b_ch+8))[ground]))
+    sea_mask = ((h >= 88) & (h <= 121) & (s > 70) & (v >= 42) & (v < 238)
+                & (b_ch-r_ch >= 24) & (g_ch-r_ch >= 18)
+                & ((v >= 85) | (s >= 165))).astype(np.uint8)
     sea_mask[:45, :] = sea_mask[176:, :] = 0
     sea_mask[:102, :115] = 0
     sea_mask[120:, 207:273] = 0
@@ -65,9 +51,15 @@ def inspect_pier(image: np.ndarray, right: bool) -> PierView:
         & ((r_ch - b_ch) >= 35)
         & ((r_ch - g_ch) >= 15)
     ).astype(np.uint8)
-    if np.mean(wood[78:265, 255:435]) < .065:
-        return empty
-    edges = cv2.Canny(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), 25, 62)
+    night = np.mean(wood[78:265, 255:435]) < .065
+    if night:
+        # 夜间桥板呈灰紫色，限制在已见水面、暗色沙滩及低饱和的桥面区域。
+        if sea < .026 or night_sand[ground].mean() < .24 or grass > .12:
+            return empty
+        wood = ((h >= 110) & (s < 92) & (v >= 54) & (v < 136)).astype(np.uint8)
+        if np.mean(wood[78:265, 255:435]) < .10:
+            return empty
+    edges = cv2.Canny(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), 12 if night else 25, 33 if night else 62)
     mask = edges & cv2.erode(cv2.dilate(wood, np.ones((3, 3), np.uint8)), np.ones((4, 4), np.uint8))
     mask[:68, :] = 0
     mask[:, :44] = mask[:, 437:] = 0
@@ -88,6 +80,8 @@ def inspect_pier(image: np.ndarray, right: bool) -> PierView:
     good = abs(angles-mode) < 7
     levels = centers[good]
     if len(levels) < 4 or np.ptp(levels) < 34 or len(np.unique(np.rint(levels/10))) < 3:
+        return empty
+    if night and (len(levels) < 5 or np.ptp(levels) < 58):
         return empty
     angle = float(np.median(angles[good])) * (1 if right else -1)
     return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea)

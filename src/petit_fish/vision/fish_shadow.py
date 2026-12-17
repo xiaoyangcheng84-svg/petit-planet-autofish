@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import math
 from pathlib import Path
@@ -55,7 +55,9 @@ def _segment_sunset_rippled_sea(
     """
     h, w = crop.shape[:2]
     empty = np.zeros((h, w), dtype=np.uint8)
-    _, S, V = cv2.split(hsv)
+    hue, S, V = cv2.split(hsv)
+    # 真正的粉红、橘色反光有明显暖色分量。草地横向过渡也可能有强梯度。
+    warm = ((hue <= 32) | (hue >= 150)) & (crop[:,:,2] > crop[:,:,0])
 
     gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
     gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
@@ -64,7 +66,7 @@ def _segment_sunset_rippled_sea(
     aniso = mean_gy / (mean_gx + 2.5)
 
     seed = (
-        (aniso >= 1.75)
+        warm & (aniso >= 1.75)
         & (mean_gy >= 6.0)
         & (S >= 30)
         & (S <= 122)
@@ -100,7 +102,7 @@ def _segment_sunset_rippled_sea(
         return empty, empty
 
     water_cand = (
-        (S >= 28)
+        warm & (S >= 28)
         & (S <= 116)
         & (V >= 66)
         & (V <= 224)
@@ -114,12 +116,10 @@ def _segment_sunset_rippled_sea(
     if px2 > px1 and py2 > py1:
         water_cand[py1:py2, px1:px2] = 0
 
-    num, labels, _, _ = cv2.connectedComponentsWithStats(water_cand)
-    grown = np.zeros_like(water_cand)
-    for j in range(1, num):
-        comp = labels == j
-        if int(np.count_nonzero(comp & (seed_clean > 0))) >= 70:
-            grown[comp] = 255
+    num, labels = cv2.connectedComponents(water_cand)
+    counts = np.bincount(labels[seed_clean > 0], minlength=num)
+    counts[0] = 0
+    grown = (counts[labels] >= 70).astype(np.uint8)*255
 
     pure_sea = cv2.morphologyEx(grown, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
     closed = cv2.morphologyEx(grown, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 21)))
@@ -140,187 +140,142 @@ def segment_smooth_water(
     config: FishShadowConfig,
     full_frame_size: tuple[int, int],
     offset: PixelRect,
+    *,
+    navigation: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """返回 (filled_water_mask, pure_sea_mask)。
-
-    - pure_sea_mask：严格平滑、无白反光、无草地的纯海水像素（用于估计真实海面中位亮度 med_v）；
-    - filled_water_mask：将浮在海面内的月光反光、金边光环和鱼影空洞填平后的完整水域掩码。
-    - 采用两阶段策略：优先匹配白天标准青蓝海面；未命中时自动切换至全天候（黄昏/夕阳/阴天/夜晚/HDR/护眼暖屏）
-      自适应水体检测，利用 B-R 物理不变量稳定区分海水与各时段草地/沙滩/木桥/白雪。
-    """
+    """从大片连续水面向局部浅水扩展。返回可搜索区域及用于测光的纯水像素。"""
     h, w = crop.shape[:2]
-    empty = np.zeros((h, w), dtype=np.uint8)
-    if h < 20 or w < 20:
+    empty = np.zeros((h, w), np.uint8)
+    if min(h, w) < 20:
         return empty, empty
-
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    m1 = cv2.boxFilter(gray, cv2.CV_32F, (11, 11))
-    m2 = cv2.boxFilter(gray * gray, cv2.CV_32F, (11, 11))
-    local_std = np.sqrt(np.maximum(0.0, m2 - m1 * m1))
-
-    lo_h, lo_s, lo_v = config.water_hsv.lower
-    hi_h, hi_s, hi_v = config.water_hsv.upper
-
-    B_ch = crop[:, :, 0].astype(np.int16)
-    G_ch = crop[:, :, 1].astype(np.int16)
-    R_ch = crop[:, :, 2].astype(np.int16)
-    b_minus_r = B_ch - R_ch
-    g_minus_r = G_ch - R_ch
-    b_minus_g = B_ch - G_ch
-
-    # 阶段 1：标准青蓝海面（兼顾近岸浅青绿海水 B-G≈+3~+5，避免原 B-G>=6 误切白天浅海）
-    cool_day = (b_minus_r >= 24) & (g_minus_r >= 20) & (b_minus_g >= -8)
-    lo_v_eff = max(lo_v, 70)
-    hi_v_eff = max(min(hi_v, 225), 195)
-    base_sea = (
-        (H >= max(lo_h, 84))
-        & (H <= min(hi_h, 116))
-        & (S >= max(min(lo_s, 130), 115))
-        & (V >= lo_v_eff)
-        & (V <= hi_v_eff)
-        & cool_day
-        & (local_std <= min(config.water_max_texture_std, 5.4))
-    )
-
     fw, fh = full_frame_size
-    ui_x2 = max(0, min(w, int(fw * 0.24) - offset.x))
-    ui_y2 = max(0, min(h, int(fh * 0.34) - offset.y))
-    if ui_x2 > 0 and ui_y2 > 0:
-        base_sea[:ui_y2, :ui_x2] = False
-
-    min_seed_px = max(80, int(h * w * 0.04))
-    adaptive_mode = False
-
-    if int(np.count_nonzero(base_sea)) < min_seed_px:
-        # 阶段 2：全天候自适应海面（黄昏暖金青、金色晚霞、阴天低饱和、夜晚深蓝/紫夜、护眼暖屏、HDR）
-        # 分光路物理隔离：
-        # - 凉色/夜晚/阴天海面(H∈[80,128])：允许低亮度(V>=36)与低饱和(S>=52)，要求 B-R>=18 且 B-G>=-12；
-        # - 黄昏/夕阳/护眼暖屏海面(H∈[58,86])：日落高照度(V>=78)，要求 G-R>=40 且 B-R>=12；
-        # - 极端金色晚霞海面(H∈[54,76])：要求 V>=85、G-R>=48 且 B-R>=0；
-        # 以上同时严格排除各时段草地(B-R<=-3)、暗夜松树林(H≈70,V≈60,B-R≈13)、沙滩(B-R<=-18)、木桥与白雪。
-        adaptive_mode = True
-        gx_ad = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
-        gy_ad = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
-        aniso_ad = cv2.blur(gy_ad, (25, 13)) / (cv2.blur(gx_ad, (25, 13)) + 2.5)
-        # 偏绿水体 (B-G<-4 或 H<86) 必须足够平滑或呈水平水波各向异性，彻底排除浅滩发光水草/草地团块 (lstd≈3.5+, aniso≈1.0)
-        green_tex_ok = (local_std <= 2.3) | (aniso_ad >= 1.65)
-        tex_ok = local_std <= max(6.2, min(config.water_max_texture_std * 1.12, 6.8))
-        cool_night_overcast = (
-            (H >= 80)
-            & (H <= 128)
-            & (S >= 52)
-            & (V >= 36)
-            & (V <= 238)
-            & (b_minus_r >= 18)
-            & (b_minus_g >= -12)
-            & ((g_minus_r >= 14) | ((H >= 96) & (b_minus_g >= 8)))
-            & tex_ok
-            & (((H >= 86) & (b_minus_g >= -4)) | green_tex_ok)
-        )
-        warm_dusk = (
-            (H >= 58)
-            & (H <= 86)
-            & (S >= 65)
-            & (V >= 78)
-            & (V <= 238)
-            & (g_minus_r >= 40)
-            & (b_minus_r >= 12)
-            & green_tex_ok
-        )
-        golden_sunset = (
-            (H >= 54)
-            & (H <= 76)
-            & (S >= 78)
-            & (S <= 215)
-            & (V >= 85)
-            & (V <= 235)
-            & (g_minus_r >= 48)
-            & (b_minus_r >= 0)
-            & green_tex_ok
-        )
-        base_sea = cool_night_overcast | warm_dusk | golden_sunset
-        if ui_x2 > 0 and ui_y2 > 0:
-            base_sea[:ui_y2, :ui_x2] = False
-        if int(np.count_nonzero(base_sea)) < min_seed_px:
-            # 阶段 3：粉红/暖橙晚霞海面（B-R 为负，依靠水平海波纹各向异性种子 + 低饱和区域生长）
-            return _segment_sunset_rippled_sea(crop, hsv, gray, local_std, full_frame_size, offset, config)
-
-    if not adaptive_mode:
-        hist = cv2.calcHist([hsv], [0, 1], base_sea.astype(np.uint8), [18, 18], [82, 118, 112, 256])
-        pi, pj = np.unravel_index(np.argmax(hist), hist.shape)
-        h_sea = 82 + int(pi) * 2 + 1
-        s_sea = 112 + int(pj) * 8 + 4
-        h_tol, s_tol = 8, 36
-        v_lo_cluster, v_hi_cluster = lo_v_eff, hi_v_eff
-        std_cap = min(config.water_max_texture_std, 5.8)
-        ch_guard = cool_day
-    else:
-        h_vals = H[base_sea]
-        s_vals = S[base_sea]
-        h_sea = int(np.median(h_vals))
-        s_sea = int(np.median(s_vals))
-        h_tol, s_tol = 10, 40
-        v_lo_cluster = 34 if h_sea >= 80 else 74
-        v_hi_cluster = 240
-        std_cap = max(6.4, min(config.water_max_texture_std * 1.18, 7.0))
-        if h_sea >= 86:
-            ch_guard = (b_minus_r >= 14) & ((g_minus_r >= 10) | ((H >= 96) & (b_minus_g >= 6)))
-        elif h_sea >= 80:
-            ch_guard = (b_minus_r >= 14) & (g_minus_r >= 10) & (((b_minus_g >= -4) & (H >= 86)) | green_tex_ok)
-        else:
-            ch_guard = (b_minus_r >= -2) & (g_minus_r >= 36) & green_tex_ok
-
-    pure_sea = (
-        (np.abs(H.astype(np.int16) - h_sea) <= h_tol)
-        & (np.abs(S.astype(np.int16) - s_sea) <= s_tol)
-        & ch_guard
-        & (local_std <= std_cap)
-        & (V >= v_lo_cluster)
-        & (V <= v_hi_cluster)
-    ).astype(np.uint8) * 255
-
-    if ui_x2 > 0 and ui_y2 > 0:
-        pure_sea[:ui_y2, :ui_x2] = 0
-
-    pure_sea = cv2.morphologyEx(pure_sea, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
-
-    # 将浮在纯海面附近的亮白月光反光与金边鱼光环并入海面闭运算（避免游在反光/金环里的鱼被踢出水面）
-    glare_mask = ((V >= 175) & (S <= 155)).astype(np.uint8) * 255
-    gold_glow = build_hsv_mask(crop, [config.gold_hsv])
-    gx1 = max(0, int(fw * 0.44) - offset.x)
-    gy1 = max(0, int(fh * 0.35) - offset.y)
-    gx2 = min(w, int(fw * 0.56) - offset.x)
-    gy2 = min(h, int(fh * 0.74) - offset.y)
-    if gx2 > gx1 and gy2 > gy1:
-        gold_glow[gy1:gy2, gx1:gx2] = 0
-        glare_mask[gy1:gy2, gx1:gx2] = 0
-
-    near_sea = cv2.dilate(pure_sea, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23)))
-    sea_merged = cv2.bitwise_or(pure_sea, cv2.bitwise_and(cv2.bitwise_or(glare_mask, gold_glow), near_sea))
-    sea_closed = cv2.morphologyEx(sea_merged, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33)))
-
-    # 外轮廓填洞法（RETR_EXTERNAL）：100% 填平任意大小鱼影内部洞，同时绝不向外扩张吞草地或蓝礁石
-    wcnts, _ = cv2.findContours(sea_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    roi_area = float(max(1, h * w))
-    filled = np.zeros_like(pure_sea)
-    for wc in wcnts:
-        if cv2.contourArea(wc) / roi_area >= 0.08:
-            cv2.drawContours(filled, [wc], -1, 255, -1)
-
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    hue, sat, val = cv2.split(hsv)
+    b, g, r = cv2.split(crop.astype(np.int16))
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    mean = cv2.blur(gray, (11, 11))
+    std = np.sqrt(np.maximum(0., cv2.blur(gray*gray, (11, 11))-mean*mean))
+    # 去除缓慢变化的深浅渐变，量化草叶、碎石和发光水草的细纹。
+    grain = cv2.blur(np.abs(gray-cv2.blur(gray, (7, 7))), (23, 23))
+    visible = np.ones((h, w), bool)
+    visible[:max(0, round(.34*fh)-offset.y), :max(0, round(.24*fw)-offset.x)] = False
     if len(config.exclude_player_box) == 4:
-        pbox = NormalizedROI(*config.exclude_player_box).to_pixels(fw, fh)
-        px1 = max(0, pbox.x - offset.x)
-        py1 = max(0, pbox.y - offset.y)
-        px2 = min(w, pbox.x2 - offset.x)
-        py2 = min(h, pbox.y2 - offset.y)
-        if px2 > px1 and py2 > py1:
-            filled[py1:py2, px1:px2] = 0
-            pure_sea[py1:py2, px1:px2] = 0
+        p = NormalizedROI(*config.exclude_player_box).to_pixels(fw, fh)
+        visible[max(0,p.y-offset.y):max(0,p.y2-offset.y),
+                max(0,p.x-offset.x):max(0,p.x2-offset.x)] = False
 
-    return filled, pure_sea
+    # 夜间沙滩和草地之间有一条暗蓝色过渡带，色相和海水接近。
+    # 暗处要求足够的相对色差，亮处保留低饱和的阴天水面。
+    blue = ((hue >= 88) & (hue <= 125) & (b-r >= 18) & (b >= g-4)
+            & (val >= 32) & (val <= 242) & (sat >= 58)
+            & ((g-r >= 12) | ((hue >= 100) & (b-g >= 13))))
+    cap = float(np.clip(config.water_max_texture_std, 3., 8.))
+    open_water = (blue & visible & (std <= cap)
+                  & (((val >= 83) & (sat >= 90) & (g-r >= 25))
+                     | ((sat >= 155) & (g-r >= 17) & (grain < 1.0))
+                     | ((grain < .56) & (std < 1.45) & (g-r >= 18))))
+    # 日落偏绿与护眼暖屏下，只有足够平整且连片的区域能独立作为水面。
+    # 夜草与沙滩边缘虽有相同色相，通常不具备这种空间连续性。
+    teal = ((hue >= 55) & (hue < 88) & (val >= 75) & (val <= 238)
+            & (g-r >= 38) & (b-r >= 7) & (sat >= 65))
+    green = teal & visible & (grain < .62) & (std < 1.65)
+    seeds = open_water | green
+    # 用局部覆盖率去掉散落在草丛、岩石和栏杆之间的小色块。
+    density = cv2.blur(seeds.astype(np.float32), (31, 23))
+    seeds &= density >= (.39 if navigation else .48)
+    clean = cv2.morphologyEx(seeds.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(clean)
+    approved = np.zeros(n, np.uint8)
+    min_area = max(200, int(h*w*(.011 if navigation else .019)))
+    for i in range(1, n):
+        x, y, cw, ch, area = stats[i]
+        if area < min_area or cw < .115*w or ch < .065*h:
+            continue
+        region = np.s_[y:y+ch,x:x+cw]
+        component = labels[region] == i
+        # 透视下的远海会延伸到画面上部；底部孤立的反光、阴影不能启动寻路。
+        if offset.y+y > fh*.43:
+            continue
+        strong = component & open_water[region]
+        deep = np.count_nonzero(strong & ((val[region] >= 83) | (sat[region] >= 158)))
+        if deep < .17*area:
+            if (cw < .33*w or area < .09*h*w or
+                    np.mean(grain[region][component]) > .48):
+                continue
+        approved[i] = 255
+    core = approved[labels]
+    if not cv2.countNonZero(core):
+        return _segment_sunset_rippled_sea(crop, hsv, gray, std, full_frame_size, offset, config)
+
+    # 仅在已验证水面附近吸收碎浪和低照度过渡，不能把整片陆地并入水域。
+    near = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 29))) > 0
+    water_tone = (blue & (std <= cap+2.5)) | (teal & (std < 2.4) & (grain < .86))
+    pure = ((core > 0) | (near & visible & water_tone & (std < cap))).astype(np.uint8)*255
+    glare = (val > 170) & (sat < 155) & (b >= r-8)
+    # 鱼周围的金环可与人物遮罩相切。保留紧靠海面的环线，再有限填洞。
+    gold = build_hsv_mask(crop, [config.gold_hsv]) > 0
+    expanded = ((pure > 0) | (near & visible & (water_tone | glare | gold))).astype(np.uint8)*255
+    closed = cv2.morphologyEx(expanded, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(27, 23)))
+    # 金环的外缘若已碰到遮罩，先验证环外有足够纯水，再单独填回环内部分。
+    rings, _ = cv2.findContours(gold.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for ring in rings:
+        x, y, cw, ch = cv2.boundingRect(ring)
+        if not (18 <= max(cw, ch) <= 110 and min(cw, ch) >= 10):
+            continue
+        if cv2.contourArea(ring) < .4*cw*ch:
+            continue
+        region = np.s_[max(0,y-13):y+ch+13, max(0,x-13):x+cw+13]
+        if np.mean(pure[region] > 0) >= .33:
+            cv2.drawContours(closed, [ring], -1, 255, -1)
+    # 只填鱼影大小的内部空洞，避免环形水域包围的陆地和大块木板也被涂成海。
+    holes, _ = cv2.findContours(cv2.bitwise_not(closed), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for hole in holes:
+        x, y, cw, ch = cv2.boundingRect(hole)
+        if x and y and x+cw < w and y+ch < h and cw <= 115 and ch <= 100:
+            cv2.drawContours(closed, [hole], -1, 255, -1)
+    closed[~visible] = 0
+    pure[~visible] = 0
+    return closed, pure
+
+
+def _night_body(hsv: np.ndarray, local_v: np.ndarray) -> np.ndarray:
+    """高饱和夜海里，暗鱼身会褪色并略偏蓝。补回只看明度时断开的鱼尾。"""
+    h, s, v = cv2.split(hsv)
+    return ((h >= 99) & (h <= 113) & (s >= 154) & (s < 243)
+            & (v >= 23) & (cv2.subtract(local_v, v) >= 5))
+
+
+def _night_shadow_supported(
+    candidate: FishShadowCandidate, hsv: np.ndarray, offset: PixelRect
+) -> bool:
+    """用紧邻鱼身的水色复核夜间目标，排除码头阴影、带发光点的水草和碎浪。"""
+    if candidate.is_gold:
+        return True
+    box = candidate.box
+    x, y = box.x-offset.x, box.y-offset.y
+    w, h = box.w, box.h
+    x0, y0 = max(0, x-10), max(0, y-10)
+    patch = hsv[y0:y+h+10, x0:x+w+10]
+    ring = np.ones(patch.shape[:2], bool)
+    ring[y-y0:y-y0+h, x-x0:x-x0+w] = False
+    if ring.sum() < 64:
+        return False
+    inner = hsv[y:y+h, x:x+w]
+    dark = inner[inner[:,:,2] <= np.percentile(inner[:,:,2], 18)]
+    hue, sat, value = np.median(dark, axis=0)
+    around = patch[ring]
+    bg_h, bg_s, bg_v = np.median(around, axis=0)
+    # 强蓝夜海的鱼影通常比周围水面偏蓝且略褪色。水草间隙、横向浪谷
+    # 保留草地偏绿的色相，码头立柱则比水面灰得多。
+    if bg_h < 95 or hue < bg_h-1 or sat < bg_s-73:
+        return False
+    support = ((around[:,0] >= 95) & (around[:,0] <= 115)
+               & (around[:,1] >= 190) & (around[:,2] > value+5))
+    if support.mean() < .52:
+        return False
+    if hue < bg_h+1.5 and (np.std(around[:,2]) > 5.5 or np.std(around[:,0]) > 1.8):
+        return False
+    return bg_v-value >= max(6., bg_v*.054)
 
 
 class FishShadowDetector:
@@ -349,7 +304,7 @@ class FishShadowDetector:
 
     def extract_coastline(self, frame: Frame) -> CoastlineObservation:
         """从主视野提取海面分布与海岸线几何倾角（自动 960px 归一化），供海岸线寻路使用。"""
-        if frame is self._last_frame and self._last_coast is not None and self._last_coast.has_water:
+        if frame is self._last_frame and self._last_coast is not None and self._last_coast.water_ratio >= .06:
             return self._last_coast
         work_frame = frame
         if frame.width > 1100:
@@ -366,85 +321,21 @@ class FishShadowDetector:
         if crop.size == 0:
             return CoastlineObservation(False, 0.0, (0.5, 0.5), 0.5, 0.0)
 
-        water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height), offset)
-        obs = self._coast_geometry(water, offset, work_frame)
+        if frame is self._last_frame and self._last_coast is not None:
+            obs = self._last_coast
+        else:
+            water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height), offset)
+            obs = self._coast_geometry(water, offset, work_frame)
         if obs.has_water and obs.water_ratio >= 0.06:
             return obs
 
-        # 栈桥/码头遮挡远海或黄昏/夜晚偏色时，回退探测近岸浅水区（基于 B-R 物理不变量排除草地、木桥与红沙滩）
-        nav_roi = NormalizedROI(0.04, 0.14, 0.92, 0.72)
+        # 导航时可看更低的窄水带，但使用与寻鱼一致的陆地排除条件。
+        nav_roi = NormalizedROI(0.04, 0.085, 0.92, 0.72)
         ncrop, noff = crop_normalized(work_frame, nav_roi)
-        if ncrop.size == 0:
-            return obs
-        hsv = cv2.cvtColor(ncrop, cv2.COLOR_BGR2HSV)
-        H, S, V = cv2.split(hsv)
-        B = ncrop[:, :, 0].astype(np.int16)
-        G = ncrop[:, :, 1].astype(np.int16)
-        R = ncrop[:, :, 2].astype(np.int16)
-        gray = cv2.cvtColor(ncrop, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        m1 = cv2.boxFilter(gray, cv2.CV_32F, (11, 11))
-        m2 = cv2.boxFilter(gray * gray, cv2.CV_32F, (11, 11))
-        lstd = np.sqrt(np.maximum(0.0, m2 - m1 * m1))
-        ngx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3))
-        ngy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
-        naniso = cv2.blur(ngy, (25, 13)) / (cv2.blur(ngx, (25, 13)) + 2.5)
-        ngreen_ok = (lstd <= 2.3) | (naniso >= 1.65)
-        shallow = (
-            (
-                (H >= 80)
-                & (H <= 128)
-                & (S >= 52)
-                & (V >= 36)
-                & (V <= 238)
-                & ((B - R) >= 18)
-                & ((B - G) >= -14)
-                & (((G - R) >= 14) | ((H >= 96) & ((B - G) >= 8)))
-                & (lstd <= 12.5)
-                & (((H >= 86) & ((B - G) >= -4)) | ngreen_ok)
-            )
-            | (
-                (H >= 58)
-                & (H <= 86)
-                & (S >= 65)
-                & (V >= 78)
-                & (V <= 238)
-                & ((G - R) >= 40)
-                & ((B - R) >= 12)
-                & ngreen_ok
-            )
-            | (
-                (H >= 54)
-                & (H <= 76)
-                & (S >= 78)
-                & (S <= 215)
-                & (V >= 85)
-                & (V <= 235)
-                & ((G - R) >= 48)
-                & ((B - R) >= 0)
-                & ngreen_ok
-            )
-        ).astype(np.uint8) * 255
-        ui_x2 = max(0, min(ncrop.shape[1], int(work_frame.width * 0.24) - noff.x))
-        ui_y2 = max(0, min(ncrop.shape[0], int(work_frame.height * 0.34) - noff.y))
-        if ui_x2 > 0 and ui_y2 > 0:
-            shallow[:ui_y2, :ui_x2] = 0
-        shallow = cv2.morphologyEx(shallow, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        shallow = cv2.morphologyEx(shallow, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
-        if len(self.config.exclude_player_box) == 4:
-            pbox = NormalizedROI(*self.config.exclude_player_box).to_pixels(work_frame.width, work_frame.height)
-            px1, py1 = max(0, pbox.x - noff.x), max(0, pbox.y - noff.y)
-            px2, py2 = min(ncrop.shape[1], pbox.x2 - noff.x), min(ncrop.shape[0], pbox.y2 - noff.y)
-            if px2 > px1 and py2 > py1:
-                shallow[py1:py2, px1:px2] = 0
-        shallow_obs = self._coast_geometry(shallow, noff, work_frame)
-        if shallow_obs.has_water:
-            return shallow_obs
-        # 若晚霞/日落导致冷色与暖青色浅水均未命中，则在扩大导航窗内执行一次水平波纹晚霞海面兜底
-        sun_filled, _ = _segment_sunset_rippled_sea(
-            ncrop, hsv, gray, lstd, (work_frame.width, work_frame.height), noff, self.config
-        )
-        sun_obs = self._coast_geometry(sun_filled, noff, work_frame)
-        return sun_obs if sun_obs.has_water else obs
+        shallow, _ = segment_smooth_water(
+            ncrop, self.config, (work_frame.width, work_frame.height), noff, navigation=True)
+        fallback = self._coast_geometry(shallow, noff, work_frame)
+        return fallback if fallback.water_ratio > obs.water_ratio else obs
 
     @staticmethod
     def _coast_geometry(water: np.ndarray, offset: PixelRect, work_frame: Frame) -> CoastlineObservation:
@@ -601,6 +492,8 @@ class FishShadowDetector:
         gold_mask = build_hsv_mask(crop, [self.config.gold_hsv])
 
         v_work = V.copy()
+        night_blue = False
+        dim = False
         med_v = self.config.dark_v_max
         med_h = 98
         med_s = 180
@@ -613,8 +506,10 @@ class FishShadowDetector:
             med_v = int(np.median(sea_vals))
             med_h = int(np.median(H[sea_sel]))
             med_s = int(np.median(S[sea_sel]))
-            # 排除全黑过场；夜间真实海面(med_v≈42~80)放行，树林阴影已由 B-R 通道不变量在海面分割期排除
-            if med_v < 36:
+            # 根据海面测光选择暗水阈值，不依赖系统时间。
+            night_blue = 95 <= med_h <= 108 and med_s >= 228 and med_v <= 162
+            dim = med_v <= 90 and 84 <= med_h <= 124
+            if med_v < 32:
                 return [], water_mask
             # 粉红/暖橙晚霞波纹海面本身存在明暗浪纹（波谷振幅约 15~28），提高暗核门限并关闭小点群鱼聚合，杜绝浪纹误抛
             is_warm_rippled_sea = not (52 <= med_h <= 134)
@@ -660,6 +555,10 @@ class FishShadowDetector:
                 6,
                 18,
             ).astype(np.uint8)
+            if night_blue or dim:
+                # 夜间微弱鱼影只在平稳水域放宽阈值。浪花边缘保留原阈值。
+                stable = (v_std25 < 6.) & (density > .50)
+                eff_delta[stable] = np.maximum(4, eff_delta[stable].astype(np.int16)-3)
             if is_warm_rippled_sea:
                 eff_delta = np.maximum(eff_delta, 24).astype(np.uint8)
             abs_v_cap = cv2.subtract(local_v, eff_delta)
@@ -686,6 +585,9 @@ class FishShadowDetector:
             & hue_ok
             & (S >= fish_s_lo)
         )
+        if night_blue:
+            body = _night_body(hsv, local_v)
+            dark_cond |= body & (contrast >= 3) & (v_std25 < 14)
         if inner_water is not None:
             # 允许靠近浅滩礁草边缘 9px 以外的纯水区鱼影（避免 15px 过度腐蚀切掉近岸鱼尾）
             fish_water = cv2.erode(water_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
@@ -749,6 +651,12 @@ class FishShadowDetector:
             baseline = float(local_v[by + bh // 2, bx + bw // 2]) if local_v is not None else float(med_v)
             eff_base = min(baseline, ring_sea_med) if ring_sea_med is not None else baseline
             eff_core_delta = max(11.0, min(float(self.config.core_dark_delta), eff_base * (float(self.config.core_dark_delta) / 135.0)))
+            if (night_blue or dim) and foam_ratio < .06 and v_std25[by+bh//2, bx+bw//2] < 6:
+                # 大鱼占了测光窗口的一部分，均值会被鱼身拉低。仅当外环平稳且
+                # 两个亮度估计接近时，采用不包含鱼身的外环中位数。
+                if ring_sea_med is not None and 0 < ring_sea_med-baseline <= 4:
+                    eff_base = ring_sea_med
+                eff_core_delta = max(6., min(eff_core_delta, eff_base*.062))
             if is_warm_rippled_sea:
                 eff_core_delta = max(eff_core_delta, 36.0)
             if local_v is not None:
@@ -834,6 +742,18 @@ class FishShadowDetector:
                     candidates.append(group)
                 elif all(math.dist(c.center, group.center) > 48 for c in candidates):
                     candidates.append(group)
+        if night_blue:
+            candidates = [c for c in candidates if _night_shadow_supported(c, hsv, offset)]
+            # 波纹有时将一条大鱼分成“头”和“尾”，避免跟踪器一直等待第二条鱼。
+            for j, cand in enumerate(candidates):
+                if cand.label != "shoal":
+                    continue
+                x, y = cand.box.x-offset.x, cand.box.y-offset.y
+                patch = body[y:y+cand.box.h, x:x+cand.box.w].astype(np.uint8)
+                joined = cv2.morphologyEx(patch, cv2.MORPH_CLOSE, np.ones((4,4), np.uint8))
+                areas = cv2.connectedComponentsWithStats(joined)[2][1:, cv2.CC_STAT_AREA]
+                if areas.size and areas.max() >= 110 and areas.max() >= .83*areas.sum():
+                    candidates[j] = replace(cand, label="fish_shadow")
         return candidates, water_mask
 
     def detect(self, frame: Frame, *, max_y_ratio: float = 1.) -> RecognitionResult:
@@ -861,9 +781,8 @@ class FishShadowDetector:
             candidates, water_mask = self._detect_with_cv(crop, offset, (work_frame.width, work_frame.height))
             if water_mask is not None:
                 obs_cached = self._coast_geometry(water_mask, offset, work_frame)
-                if obs_cached.has_water and obs_cached.water_ratio >= 0.06:
-                    self._last_frame = frame
-                    self._last_coast = obs_cached
+                self._last_frame = frame
+                self._last_coast = obs_cached
             algo = "FishShadow(AntiGlareCV)"
 
         def _scale_rect(r: PixelRect) -> PixelRect:
