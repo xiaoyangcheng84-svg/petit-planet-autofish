@@ -21,6 +21,7 @@ import numpy as np
 from petit_fish.core.config import NavigationConfig, resolve_project_path
 from petit_fish.core.types import Frame, OverlayBox, PixelRect, Pose2D
 from petit_fish.fishing.food import can_eat, eat_food
+from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.vision.roi import imread_unicode
 from petit_fish.vision.pier import PierView, inspect_pier
@@ -64,6 +65,9 @@ class CoastlineVisualNavigator:
         self._last_water_at = -math.inf
         self._verify_water = False
         self._seek_steps = 0
+        self._idle_turns = 0
+        self._travel_since: float | None = None
+        self._prior_yaw = 0
         self._water_streak = 0
         self._seek_origin = None
         self._left_origin = False
@@ -291,9 +295,8 @@ class CoastlineVisualNavigator:
         self._last_approach = self._recent_shore = self._smooth_run_since = None
         self._slide_until = self._slope = 0.
         self._returning = False
-        self._seek_steps = self._water_streak = self._unstuck_level = 0
-        self._seek_origin = None
-        self._left_origin = False
+        self._unstuck_level = 0
+        self.reset_sea_search()
         right = self.direction != "clockwise"
         self.direction = "clockwise" if right else "ccw"
         self._last_sea_side = 1 if right else -1
@@ -373,6 +376,27 @@ class CoastlineVisualNavigator:
     def coast_controls(self, obs, now: float) -> tuple[str, int, bool, str | None]:
         """先判岸线距离，再按可见海面决定是否能横移。只有短步靠岸时使用 W。"""
         status, dx, side, key = self._coast_plan(obs, now)
+        # 只看到边角水域时 FACE_SEA 和 SEEK_SEA 可相互切换。两者合计限制，
+        # 即使一次巡逻结束或水域短暂闪现，也不能开始新一轮原地旋转。
+        if status in ("FACE_SEA", "SEEK_SEA"):
+            self._travel_since = None
+            if self._idle_turns >= self._MAX_IDLE_TURNS:
+                self._forward_until = 0.
+                return "WAIT_SEA", 0, False, None
+            if dx:
+                self._idle_turns += 1
+                # 首次小步试转，避免高灵敏度下越过画面另一侧。
+                cap = min(self.cfg.max_turn_dx_per_step, 38 if self._idle_turns == 1 else 82)
+                dx = max(-cap, min(cap, dx))
+        elif side or status == "RETURN_SEA":
+            if self._travel_since is None:
+                self._travel_since = now
+            elif now - self._travel_since >= .35:
+                self._idle_turns = 0
+        else:
+            self._travel_since = None
+        if dx:
+            self._prior_yaw = dx
         if key != self.cfg.move_forward_key:
             self._forward_until = 0.
             return status, dx, side, key
@@ -413,9 +437,15 @@ class CoastlineVisualNavigator:
         # 靠岸冷却期也要松开横移，否则弯岸上每走两步就抵消刚才的靠近。
         return "CHECK_SEA", dx, False, None
 
-    _MAX_SEARCH_STEPS = 42
+    _MAX_SEARCH_STEPS = 9
+    _MAX_IDLE_TURNS = 13
 
     def reset_sea_search(self) -> None:
+        self._idle_turns = self._prior_yaw = 0
+        self._travel_since = None
+        self._clear_search()
+
+    def _clear_search(self) -> None:
         self._seek_steps = self._water_streak = 0
         self._seek_origin = None
         self._left_origin = False
@@ -431,14 +461,18 @@ class CoastlineVisualNavigator:
         self._water_streak = 0
         if self._seek_steps >= self._MAX_SEARCH_STEPS:
             return "WAIT_SEA", 0, False, None
-        if now - self._last_turn < .17:
+        if now - self._last_turn < .21:
             return "SEEK_SEA", 0, False, None
         # 信号很弱时只用其方位，绝不依赖它判断可以前进。
         if obs.has_water and abs(obs.water_center_norm[0]-.5) > .12:
             self._last_sea_side = 1 if obs.water_center_norm[0] > .5 else -1
+        elif not self._seek_steps and self._prior_yaw and now - self._last_turn < .85:
+            # 刚才转镜后丢了水，先退回上一视角，避免继续向陆地转。
+            self._last_sea_side = -1 if self._prior_yaw > 0 else 1
         self._last_turn = now
         self._seek_steps += 1
-        return "SEEK_SEA", self._last_sea_side * limit, False, None
+        step = min(limit, max(18, round(16*self.cfg.yaw_px_per_deg)))
+        return "SEEK_SEA", self._last_sea_side * step, False, None
 
     def _check_sweep(self, image: np.ndarray) -> None:
         """画面重新回到初始方向或镜头根本没有移动时，提前结束搜索。"""
@@ -478,7 +512,7 @@ class CoastlineVisualNavigator:
                 return "CHECK_SEA", 0, False, None
             # 偶尔闪过的边缘亮斑不应让搜索预算重新计数。
             if (obs.water_ratio >= .10 and abs(obs.water_center_norm[0]-.53) <= .19) or self._water_streak >= 4:
-                self.reset_sea_search()
+                self._clear_search()
                 self._last_water_at = now
 
         offset = obs.water_center_norm[0] - .53
@@ -536,10 +570,9 @@ class CoastlineVisualNavigator:
             or (concave_headland and ((right and offset < -.04) or (not right and offset > .04)))
         )
         dx = 0
-        turn_interval = .065 if (hard_face or cove_face) and not self._returning else .115
-        turn_cap = round(limit * 1.35) if (hard_face or cove_face) and not self._returning else limit
+        turn_interval = .15 if hard_face or cove_face else .115
         if abs(turn) > 4 and now - self._last_turn >= turn_interval:
-            dx = round(max(-turn_cap, min(turn_cap, turn * self.cfg.yaw_px_per_deg * 1.2)))
+            dx = round(max(-limit, min(limit, turn * self.cfg.yaw_px_per_deg * 1.2)))
             self._last_turn = now
         if hard_face:
             return "FACE_SEA", dx, False, None
@@ -629,7 +662,9 @@ class CoastlineVisualNavigator:
 
                 # 1. 在走出最小起步步距且不在不可达鱼影跳过冷却期时，持续扫描真实黑鱼/金边鱼影
                 skip_cooldown = self.context.is_live and now < getattr(self.context, "skip_fish_until", 0.0)
-                fish_res = self.context.fish_detector.detect(frame, max_y_ratio=.52 if self.context.is_live else 1.)
+                fish_res = self.context.fish_detector.detect(
+                    frame, max_y_ratio=PATROL_SCAN_BOTTOM if self.context.is_live else 1.,
+                    patrol_sides=self.context.is_live)
                 obs = self.context.fish_detector.extract_coastline(frame)
                 if (not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None
                         and (not self.context.is_live or self.can_lock_fish(obs))):
@@ -654,11 +689,14 @@ class CoastlineVisualNavigator:
                         self._reset_motion()
                         self._reset_progress()
                         adjust_key = None
+                        self.reset_sea_search()
                         self.context.target_fish = fish_res.detail.get("best")
                         if self.context.is_live and self.context.target_fish is not None:
                             self.context.patrol_lock = (frame.timestamp, self.context.target_fish)
                         self.context.publish_preview(frame, fish_res.overlays, stage="CoastFishLocked")
-                        logger.info("海岸线自动寻路发现稳定鱼影 (%d 帧确认)！立即停步准备抛竿", fish_streak)
+                        logger.info("沿岸锁定 %s %s，%d 帧确认，海面 %.0f%%",
+                                    getattr(self.context.target_fish, "label", "fish"), pt,
+                                    fish_streak, obs.water_ratio*100)
                         return True
                 else:
                     fish_streak = 0
@@ -686,7 +724,8 @@ class CoastlineVisualNavigator:
                         status, turn_dx = "WAIT_SEA", 0
                 if status != self._last_status:
                     if status == "WAIT_SEA":
-                        logger.warning("寻海已停止转镜并松键。将镜头对准海面，确认水域后自动继续")
+                        logger.warning("连续转镜 %d 步未对准，已松键。仍在找鱼和复核海面，"
+                                       "手动对准海面后可自动继续", self._idle_turns)
                     logger.info("沿岸 %s 海面=%.0f%% 岸线高度=%.2f 斜率=%.1f", status,
                                 obs.water_ratio*100, obs.coast_y_center_norm, obs.coast_slope_deg)
                     self._last_status = status

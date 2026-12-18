@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from petit_fish.core.types import FishingMode, Frame, OverlayBox, PixelRect, RecognitionResult, ReelCommand
 from petit_fish.fishing.food import can_eat, eat_food, food_hud, stamina_message, tool_notice
 from petit_fish.vision.cast_aim import follow_shadow, solid_ring
+from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
 from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud, low_stamina_hud
 from petit_fish.vision.line_color import LineTracker
 
@@ -21,15 +22,23 @@ log = logging.getLogger("petit_fish.live")
 
 def _scan_limit(ctx: FishingContext) -> float:
     # 定点可钓近处的池鱼，巡逻时仍需躲开脚边的浪花。
+    if ctx.config.mode == FishingMode.PATROL:
+        return PATROL_SCAN_BOTTOM
     return .62 if ctx.config.mode == FishingMode.FIXED else .51
 
 
+def _find_fish(ctx: FishingContext, frame: Frame, *, after_step: bool = False) -> RecognitionResult:
+    limit = _scan_limit(ctx)
+    return ctx.fish_detector.detect(frame, max_y_ratio=max(.54, limit) if after_step else limit,
+                                    patrol_sides=ctx.config.mode == FishingMode.PATROL)
+
+
 def scan_ready(ctx: FishingContext, frame: Frame) -> RecognitionResult:
-    """只对手持鱼竿的自由移动视角寻鱼。排除脚边浪花。"""
+    """只在手持鱼竿的自由移动视角寻鱼。排除脚边浪花。"""
     hud = classify_hud(frame)
     if hud != Hud.READY:
         return RecognitionResult(False, algorithm=hud.name)
-    return ctx.fish_detector.detect(frame, max_y_ratio=_scan_limit(ctx))
+    return _find_fish(ctx, frame)
 
 
 def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = False) -> tuple[int, int] | None:
@@ -50,7 +59,7 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         if frame is None or classify_hud(frame) != Hud.READY:
             return None
         expected_x = target[0] - previous_dx * frame.width / gain
-        fish = ctx.fish_detector.detect(frame, max_y_ratio=_scan_limit(ctx)).detail.get("candidates", [])
+        fish = _find_fish(ctx, frame).detail.get("candidates", [])
         # 不同鼠标灵敏度下的镜头位移差异很大。匹配上次位置到预测位置这段区间。
         lo, hi = sorted((expected_x, target[0]))
         pad = frame.width*(.14 if previous_dx else .075)
@@ -91,7 +100,7 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         # 将目标收拢到镜头中轴附近，避免角色朝向偏角导致落点圈够不到侧边鱼影。
         # 很近的目标进入角色遮罩会消失，中远距离则保留更大的左右拖动余量。
         tolerance = .075 if target[1] > frame.height*.415 else .033
-        if ctx.config.mode == FishingMode.FIXED and target[1] > frame.height*.43:
+        if ctx.config.mode in (FishingMode.FIXED, FishingMode.PATROL) and target[1] > frame.height*.43:
             # 近鱼若转到画面正中就会被角色遮住，留出侧向拖竿的余量。
             error = math.copysign(max(0., abs(error)-.105), error)
             tolerance = .035
@@ -155,7 +164,7 @@ def prepare_cast_pose(ctx: FishingContext, target: tuple[int, int]) -> tuple[int
     tracked = follow_shadow(post, target, shoal)
     if tracked is not None:
         return tracked
-    cands = ctx.fish_detector.detect(post, max_y_ratio=0.54).detail.get("candidates", [])
+    cands = _find_fish(ctx, post, after_step=True).detail.get("candidates", [])
     near = [
         f for f in cands
         if abs(f.center[0] - target[0]) < fw * 0.14 and abs(f.center[1] - target[1]) < fh * 0.14

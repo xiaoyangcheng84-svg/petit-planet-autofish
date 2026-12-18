@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from petit_fish.core.types import Frame
+from petit_fish.vision.dusk import blue_body, brown_water, cool_water, dusk_body
 
 Point = tuple[int, int]
 
@@ -46,18 +47,29 @@ def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point |
     """只更新已确认目标。缩放镜头、虚线圈或浮漂将暗核切开时，合并附近残留的碎片。"""
     r = 104
     crop = _patch(frame, previous, r, r)
-    h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    h, s, v = cv2.split(hsv)
     sea = (h >= 86) & (h <= 119) & (s > 74) & (v > 27) & (v < 225)
-    if np.count_nonzero(sea) < sea.size * 0.34:
-        return None
-    med = int(np.median(v[sea]))
-    drop = max(5, round(med * 0.078))
-    smooth = cv2.blur(np.where(sea, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
-    core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(4, drop - 2))
-    if med < 162 and np.median(s[sea]) >= 228:
-        # 夜间已锁定鱼影进入拖竿近景后，允许鱼尾在低对比度下继续参与跟踪。
-        core |= sea & (h >= 99) & (h <= 113) & (s >= 154) & (s < 243) & (v <= med-5)
-        core = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3,3), np.uint8)) > 0
+    cool = cool_water(hsv)
+    if np.count_nonzero(cool) > cool.size*.35:
+        med = int(np.median(v[cool]))
+        core = blue_body(hsv) & (v <= med-9)
+    elif np.count_nonzero(sea) < sea.size * 0.34:
+        # 长按时镜头推近，鱼可能游到浅水与水草交界。用周围的暖色水面测光。
+        warm = brown_water(hsv) | ((h >= 135) & (s >= 12) & (s < 76) & (v >= 60) & (v < 156))
+        if np.count_nonzero(warm) < warm.size*.21:
+            return None
+        med = int(np.median(v[warm]))
+        core = dusk_body(hsv) & (v <= med-13)
+    else:
+        med = int(np.median(v[sea]))
+        drop = max(5, round(med * 0.078))
+        smooth = cv2.blur(np.where(sea, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
+        core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(4, drop - 2))
+        if med < 162 and np.median(s[sea]) >= 228:
+            # 夜间已锁定鱼影进入拖竿近景后，允许鱼尾在低对比度下继续参与跟踪。
+            core |= sea & (h >= 99) & (h <= 113) & (s >= 154) & (s < 243) & (v <= med-5)
+            core = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3,3), np.uint8)) > 0
     _, _, stats, centers = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     parts = []
     for j, (_, _, w, ht, area) in enumerate(stats):

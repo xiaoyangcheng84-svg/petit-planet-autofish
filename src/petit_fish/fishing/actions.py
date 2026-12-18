@@ -342,10 +342,13 @@ class AimAndCastAction(CustomAction):
                 aligned = posed
                 # 回正迈步期间鱼还在游。偏离中心时重新转镜并让身体跟上，避免追着旧坐标抛。
                 frame = context.last_frame
-                if frame and abs(posed[0]/frame.width - .5) > .07 and cfg_cast.aim_before_cast:
+                # 近鱼不能强制拉回人物遮罩中央。和转镜流程保留相同的侧方拖竿空间。
+                near_side = (frame is not None and context.config.mode == FishingMode.PATROL
+                             and posed[1] > frame.height*.43)
+                if frame and abs(posed[0]/frame.width - .5) > (.14 if near_side else .07) and cfg_cast.aim_before_cast:
                     corrected = live.align(context, posed, use_current=True)
                     aligned = live.prepare_cast_pose(context, corrected) if corrected else None
-                    if not aligned or abs(aligned[0]/frame.width - .5) > .085:
+                    if not aligned or abs(aligned[0]/frame.width - .5) > (.14 if near_side else .085):
                         logger.info("回正后目标继续偏移，取消此竿并重新扫描")
                         context.target_fish = None
                         return False
