@@ -95,6 +95,7 @@ class AutoFishGUI:
         self.var_drag_gain = tk.DoubleVar(value=self.config.cast.drag_gain)
         self.var_use_power_bar = tk.BooleanVar(value=self.config.cast.use_power_bar)
         self.var_auto_eat = tk.BooleanVar(value=self.config.settle.auto_eat_food)
+        self.var_auto_claim = tk.BooleanVar(value=self.config.settle.auto_claim_daily)
         self.var_enable_ocr = tk.BooleanVar(value=self.config.settle.enable_ocr)
         self.var_max_catches = tk.IntVar(value=self.config.max_catches)
         self.var_warn_enter = tk.DoubleVar(value=self.config.tension.warn_enter)
@@ -257,6 +258,7 @@ class AutoFishGUI:
             ("仿真使用力度条（实机拖动瞄准）", self.var_use_power_bar),
             ("启用 RapidOCR 识别结算弹窗", self.var_enable_ocr),
             ("低体力自动按 Z 吃食物", self.var_auto_eat),
+            ("自动领取月卡 / 季卡每日奖励", self.var_auto_claim),
         ]:
             tk.Checkbutton(
                 sidebar,
@@ -418,6 +420,7 @@ class AutoFishGUI:
             },
             "settle": {
                 "auto_eat_food": bool(self.var_auto_eat.get()),
+                "auto_claim_daily": bool(self.var_auto_claim.get()),
                 "enable_ocr": bool(self.var_enable_ocr.get()),
             },
         }

@@ -179,6 +179,7 @@ class SettleConfig(BaseModel):
     stamina_roi: list[float] = Field(default_factory=lambda: [0.03, 0.04, 0.18, 0.07])
     stamina_low_hsv: HSVRange = Field(default_factory=lambda: HSVRange(lower=[0, 140, 140], upper=[12, 255, 255]))
     auto_eat_food: bool = True
+    auto_claim_daily: bool = True
 
 
 class PatrolConfig(BaseModel):

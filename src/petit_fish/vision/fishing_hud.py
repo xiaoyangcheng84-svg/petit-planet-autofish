@@ -85,8 +85,47 @@ def catch_banner(frame: Frame) -> bool:
             and np.median(text) < 140 and np.mean(_light(panel[:8, 72:155])) < 18)
 
 
+def empty_meter(frame: Frame) -> bool:
+    """用空心的橙红色 0 定位，再按字高查找右下方 Z，兼容不同 UI 比例和偏移。"""
+    panel = _corner(frame, -390, 490, 390, 310)
+    hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
+    for saturation in (154, 183, 114):
+        ink = (cv2.inRange(hsv, (0, saturation, 100), (21, 255, 255))
+               | cv2.inRange(hsv, (171, saturation, 100), (179, 255, 255)))
+        outlines, tree = cv2.findContours(ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        if tree is None:
+            continue
+        for i in np.flatnonzero(tree[0, :, 2] >= 0):
+            x, y, w, h = cv2.boundingRect(outlines[i])
+            if not (10 <= h <= 38 and .48*h <= w <= .96*h):
+                continue
+            # 中心应有独立的孔，排除实心红点、数字 6/9 和背景色块。
+            u, v, a, b = cv2.boundingRect(outlines[tree[0, i, 2]])
+            if (abs(u + a/2 - x - w/2) > .18*w or abs(v + b/2 - y - h/2) > .17*h
+                    or a < .23*w or b < .38*h):
+                continue
+            # 实测 Z 中心在 0 右侧约 3.7~4.3 个字高，下方约 1.8~2.1 个字高。
+            cx, cy = x+w/2, y+h/2
+            roi = hsv[round(cy+.85*h):round(cy+3.1*h), round(cx+2.55*h):round(cx+5.45*h)]
+            if not roi.size:
+                continue
+            white = cv2.inRange(roi, (0, 0, 150), (179, 88, 255))
+            for kx, ky, kw, kh, area in cv2.connectedComponentsWithStats(white)[2][1:]:
+                if not (.43*h <= kh <= 1.05*h and .65*kh <= kw <= 1.38*kh
+                        and .28*kh*kw <= area <= .85*kh*kw):
+                    continue
+                glyph = cv2.resize(white[ky:ky+kh,kx:kx+kw], (9,9), interpolation=cv2.INTER_AREA)
+                if (glyph[:2].mean() > 110 and glyph[-2:].mean() > 110
+                        and np.fliplr(glyph)[2:7,2:7].diagonal().mean() > 133
+                        and max(glyph[2:4,:3].mean(), glyph[5:7,6:].mean()) < 116):
+                    return True
+    return False
+
+
 def stamina_warning(frame: Frame) -> bool | None:
     """红色低力气为 True，白色正常为 False，未看到食物槽或无法确认则为 None。"""
+    if empty_meter(frame):
+        return True
     panel = _corner(frame, -290, 590, 165, 130)
     hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
     # Z 位于深色键帽上。按连通区域定位，避免把邻近的白色食物数量当成键标。

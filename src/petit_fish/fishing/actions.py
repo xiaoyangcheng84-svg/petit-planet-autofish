@@ -24,7 +24,8 @@ from petit_fish.core.types import (
     ReelCommand,
 )
 from petit_fish.fishing import live
-from petit_fish.fishing.food import can_eat, eat_food
+from petit_fish.fishing.daily_reward import DailyReward
+from petit_fish.fishing.food import can_eat, eat_food, food_hud
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.fishing.tension_controller import TensionReelController
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
@@ -78,6 +79,7 @@ class FishingContext:
         self.tension_meter = RedLineTensionMeter(config.tension)
         self.tension_controller = TensionReelController(config.tension)
         self.ocr = LazyOCRRecognizer()
+        self.daily_reward = DailyReward()
 
         # 自动寻路子系统（小地图定位 + 路线引擎 + 纯视觉海岸线巡航）
         self.localizer = UnifiedLocalizer(config.navigation, project_root=project_root)
@@ -143,6 +145,9 @@ class FishingContext:
             self.last_frame = None
         return frame
 
+    def handle_overlay(self, frame: Frame) -> bool:
+        return self.daily_reward.handle(self, frame)
+
     def publish_state(self) -> None:
         self.event_bus.publish("stats", **self.stats.snapshot())
 
@@ -180,7 +185,7 @@ class LowStaminaRecognizer(CustomRecognition):
         if context.is_live:
             if not can_eat(context):
                 return RecognitionResult(hit=False, algorithm="LowStamina(cooldown)")
-            if classify_hud(frame) != Hud.READY:
+            if not food_hud(frame):
                 return RecognitionResult(hit=False, algorithm="LowStamina(not_ready)")
             hit = low_stamina_hud(frame)
             return RecognitionResult(hit=hit, score=1.0 if hit else 0.0, algorithm="LowStaminaHUD")

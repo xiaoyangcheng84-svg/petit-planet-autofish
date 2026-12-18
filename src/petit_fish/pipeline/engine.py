@@ -131,6 +131,7 @@ class PipelineEngine:
     def run(self) -> None:
         """主循环：持续流转 Pipeline 节点直到收到停止信号或达成上限。"""
         self.context.bind_engine(self)
+        handle_overlay = getattr(self.context, "handle_overlay", None)
 
         candidates = [self.spec.entry]
         logger.info("Pipeline [%s] 启动，入口节点: %s", self.spec.name, self.spec.entry)
@@ -158,6 +159,7 @@ class PipelineEngine:
                 matched_name: str | None = None
                 matched_reco: RecognitionResult | None = None
                 last_frame: Frame | None = None
+                overlay_handled = False
 
                 self.context.stats.current_state = "/".join(candidates)
                 self.context.publish_state()
@@ -179,6 +181,9 @@ class PipelineEngine:
                             break
                         continue
 
+                    if self.context.is_live and handle_overlay and handle_overlay(frame) is True:
+                        overlay_handled = True
+                        break
                     last_frame = frame
                     combined_overlays: list[OverlayBox] = []
 
@@ -208,7 +213,7 @@ class PipelineEngine:
                 if self._stop_event.is_set():
                     break
 
-                if self.context.is_live and serial != self._pause_serial:
+                if self.context.is_live and (overlay_handled or serial != self._pause_serial):
                     self.context.patrol_lock = None
                     candidates = [self.spec.entry]
                     continue

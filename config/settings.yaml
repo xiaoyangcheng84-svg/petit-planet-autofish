@@ -152,6 +152,7 @@ settle:
     lower: [0, 140, 140]
     upper: [12, 255, 255]
   auto_eat_food: true
+  auto_claim_daily: true
 
 patrol:
   enabled: true
