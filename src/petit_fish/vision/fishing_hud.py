@@ -52,6 +52,29 @@ def _map_icon(frame: Frame, x: int, y: int, minimum: int, maximum: int) -> bool:
             and cv2.countNonZero(mask[5:37, 5:37]) >= minimum)
 
 
+@lru_cache(maxsize=6)
+def _rod_scaled(scale: float) -> np.ndarray:
+    return cv2.resize(_template("hud_rod"), None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+
+
+def _resized_rod(frame: Frame) -> Hud:
+    """界面缩放后按图标自身宽度估计到右边界的距离，区分持竿和已抛竿。"""
+    corner = _light(_corner(frame, -223, 674, 223, 126))
+    for scale in (.9, 1.1, .8, 1.2, .72, 1.32):
+        tpl = _rod_scaled(scale)
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(corner, tpl, cv2.TM_CCOEFF_NORMED))
+        if score < .62:
+            continue
+        right = (corner.shape[1] - x - tpl.shape[1]/2) / scale
+        bottom = (corner.shape[0] - y - tpl.shape[0]/2) / scale
+        if 33 <= bottom <= 76:
+            if 36 <= right <= 79:
+                return Hud.CAST
+            if 100 <= right <= 152:
+                return Hud.READY
+    return Hud.UNKNOWN
+
+
 def classify_hud(frame: Frame) -> Hud:
     # 持竿待机时鱼竿在冲刺图标左侧，抛竿后移到最右侧。拉扯时变成白色卷轮。
     keys = _light(_corner(frame, -184, 708, 178, 79))
@@ -68,7 +91,7 @@ def classify_hud(frame: Frame) -> Hud:
     # 右上关闭、左侧缩放必须同时出现，且中心亮、边缘暗。雪地和任务文字不满足这一组合。
     if _map_icon(frame, -58, 40, 160, 890) and _map_icon(frame, 47, 265, 85, 420):
         return Hud.MAP
-    return Hud.UNKNOWN
+    return _resized_rod(frame)
 
 
 def catch_banner(frame: Frame) -> bool:
@@ -83,6 +106,17 @@ def catch_banner(frame: Frame) -> bool:
     warm = cv2.inRange(icon, (0, 20, 110), (40, 255, 255))
     return (cv2.countNonZero(warm) > 45 and np.std(icon[:, :, 2]) > 23
             and np.median(text) < 140 and np.mean(_light(panel[:8, 72:155])) < 18)
+
+
+def _z_keys(white: np.ndarray, h_min: float, h_max: float):
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(white)[2][1:]:
+        if not (h_min <= h <= h_max and .65*h <= w <= 1.38*h and .28*h*w <= area <= .85*h*w):
+            continue
+        glyph = cv2.resize(white[y:y+h, x:x+w], (9, 9), interpolation=cv2.INTER_AREA)
+        if (glyph[:2].mean() > 110 and glyph[-2:].mean() > 110
+                and np.fliplr(glyph)[2:7, 2:7].diagonal().mean() > 133
+                and max(glyph[2:4, :3].mean(), glyph[5:7, 6:].mean()) < 116):
+            yield x+w/2, y+h/2, float(h)
 
 
 def empty_meter(frame: Frame) -> bool:
@@ -110,16 +144,39 @@ def empty_meter(frame: Frame) -> bool:
             if not roi.size:
                 continue
             white = cv2.inRange(roi, (0, 0, 150), (179, 88, 255))
-            for kx, ky, kw, kh, area in cv2.connectedComponentsWithStats(white)[2][1:]:
-                if not (.43*h <= kh <= 1.05*h and .65*kh <= kw <= 1.38*kh
-                        and .28*kh*kw <= area <= .85*kh*kw):
-                    continue
-                glyph = cv2.resize(white[ky:ky+kh,kx:kx+kw], (9,9), interpolation=cv2.INTER_AREA)
-                if (glyph[:2].mean() > 110 and glyph[-2:].mean() > 110
-                        and np.fliplr(glyph)[2:7,2:7].diagonal().mean() > 133
-                        and max(glyph[2:4,:3].mean(), glyph[5:7,6:].mean()) < 116):
-                    return True
+            if any(_z_keys(white, .43*h, 1.05*h)):
+                return True
     return False
+
+
+def _meter_from_key(frame: Frame) -> bool | None:
+    """按 Z 键字高反推力气位置。食物数量在 Z 右侧，不参与判断。"""
+    hsv = cv2.cvtColor(_corner(frame, -390, 490, 390, 310), cv2.COLOR_BGR2HSV)
+    white = cv2.inRange(hsv, (0, 0, 150), (179, 88, 255))
+    for x, y, k in _z_keys(white, 7, 23):
+        if x < 8*k or y < 4.5*k or y < 103:
+            continue
+        cap = hsv[round(y-.68*k):round(y+.68*k), round(x-k):round(x+k), 2]
+        if (cap < 148).mean() < .34:
+            continue
+        # 两个实测布局中数字中心分别在键标左上方 (5.6, 2.7) 和 (5.3, 2.5) 个字高。
+        patch = hsv[round(y-4.4*k):round(y-.8*k), round(x-7.8*k):round(x-3.45*k)]
+        def digit(mask):
+            for u, v, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
+                if (1.02*k <= h <= 2.12*k and .25*h <= w <= 1.02*h
+                        and .25*w*h <= area <= .95*w*h
+                        and .95*k <= u+w/2 <= 3.42*k and .94*k <= v+h/2 <= 2.64*k):
+                    return True
+            return False
+
+        if digit(cv2.inRange(patch, (0, 0, 175), (179, 68, 255))):
+            return False
+        for sat in (160, 185, 125):
+            ink = (cv2.inRange(patch, (0, sat, 105), (21, 255, 255))
+                   | cv2.inRange(patch, (170, sat, 105), (179, 255, 255)))
+            if digit(ink):
+                return True
+    return None
 
 
 def stamina_warning(frame: Frame) -> bool | None:
@@ -133,7 +190,7 @@ def stamina_warning(frame: Frame) -> bool | None:
     if not any(6 <= w <= 19 and 7 <= h <= 20 and 24 <= area <= 200
                and abs(x + w / 2 - 22) <= 10
                for x, y, w, h, area in cv2.connectedComponentsWithStats(key)[2][1:]):
-        return None
+        return _meter_from_key(frame)
 
     # 橙色沙地也能覆盖整个数字区域。只取高饱和字芯，并校验单个数字的位置、大小。
     numbers = hsv[35:85, 10:56]
@@ -151,7 +208,7 @@ def stamina_warning(frame: Frame) -> bool | None:
                 | cv2.inRange(numbers, (170, saturation, 117), (179, 255, 255)))
         if has_digit(mask):
             return True
-    return None
+    return _meter_from_key(frame)
 
 
 def low_stamina_hud(frame: Frame) -> bool:

@@ -7,7 +7,7 @@ import math
 import time
 from typing import TYPE_CHECKING
 
-from petit_fish.core.types import Frame, OverlayBox, PixelRect, RecognitionResult, ReelCommand
+from petit_fish.core.types import FishingMode, Frame, OverlayBox, PixelRect, RecognitionResult, ReelCommand
 from petit_fish.fishing.food import can_eat, eat_food, food_hud, stamina_message, tool_notice
 from petit_fish.vision.cast_aim import follow_shadow, solid_ring
 from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud, low_stamina_hud
@@ -19,12 +19,17 @@ if TYPE_CHECKING:
 log = logging.getLogger("petit_fish.live")
 
 
+def _scan_limit(ctx: FishingContext) -> float:
+    # 定点可钓近处的池鱼，巡逻时仍需躲开脚边的浪花。
+    return .62 if ctx.config.mode == FishingMode.FIXED else .51
+
+
 def scan_ready(ctx: FishingContext, frame: Frame) -> RecognitionResult:
     """只对手持鱼竿的自由移动视角寻鱼。排除脚边浪花。"""
     hud = classify_hud(frame)
     if hud != Hud.READY:
         return RecognitionResult(False, algorithm=hud.name)
-    return ctx.fish_detector.detect(frame, max_y_ratio=.51)
+    return ctx.fish_detector.detect(frame, max_y_ratio=_scan_limit(ctx))
 
 
 def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = False) -> tuple[int, int] | None:
@@ -45,7 +50,7 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         if frame is None or classify_hud(frame) != Hud.READY:
             return None
         expected_x = target[0] - previous_dx * frame.width / gain
-        fish = ctx.fish_detector.detect(frame, max_y_ratio=.51).detail.get("candidates", [])
+        fish = ctx.fish_detector.detect(frame, max_y_ratio=_scan_limit(ctx)).detail.get("candidates", [])
         # 不同鼠标灵敏度下的镜头位移差异很大。匹配上次位置到预测位置这段区间。
         lo, hi = sorted((expected_x, target[0]))
         pad = frame.width*(.14 if previous_dx else .075)
@@ -86,6 +91,10 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         # 将目标收拢到镜头中轴附近，避免角色朝向偏角导致落点圈够不到侧边鱼影。
         # 很近的目标进入角色遮罩会消失，中远距离则保留更大的左右拖动余量。
         tolerance = .075 if target[1] > frame.height*.415 else .033
+        if ctx.config.mode == FishingMode.FIXED and target[1] > frame.height*.43:
+            # 近鱼若转到画面正中就会被角色遮住，留出侧向拖竿的余量。
+            error = math.copysign(max(0., abs(error)-.105), error)
+            tolerance = .035
         if abs(error) <= tolerance or (not ctx.config.cast.aim_before_cast and abs(error) <= .095):
             if step:
                 log.info("抛竿转镜完成 步数=%d 水平偏差=%+.1f%%", step, error*100)
@@ -110,6 +119,8 @@ def prepare_cast_pose(ctx: FishingContext, target: tuple[int, int]) -> tuple[int
     frame = ctx.last_frame
     if ctx.is_stopped() or frame is None or classify_hud(frame) != Hud.READY:
         return None
+    if ctx.config.mode == FishingMode.FIXED:
+        return target
     nav_cfg = ctx.config.navigation
     inp = ctx.input
     fh, fw = frame.height, frame.width

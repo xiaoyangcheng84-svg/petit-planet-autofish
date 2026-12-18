@@ -1,4 +1,4 @@
-# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.24
+# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.25
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)
@@ -9,10 +9,25 @@
 ## 如何开始
 
 1. 在远航星海边装备鱼竿。关闭大地图和菜单，面向海面，让画面同时看见水和岸。使用默认键鼠提示与左键钓鱼。
-2. 下载 [v0.3.24 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.24/PetitPlanetAutoFish-v0.3.24-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
+2. 下载 [v0.3.25 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.25/PetitPlanetAutoFish-v0.3.25-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
 3. 保持默认「海岸自动寻路钓鱼」，选择面海向右或向左，首次可将最大钓获数设为 1。点击「启动寻路钓鱼」。
 4. 保持游戏在前台。F9 暂停或恢复，F10 停止，F8 保存截图。切换窗口后会暂停，回到游戏按 F9 恢复。若目标鱼影因海岸空气墙或射程无法触达，程序会自动收竿重调或跳过该鱼继续巡逻，不再停机。
 5. 需要排查时查看 `logs/petit_fish_日期.log` 和 `logs/snapshots`。录像校准环境为 2560×1600，系统缩放 150%。已在 2560×1600 实机验证键盘、沿岸寻鱼、拖动抛竿和红线点按。其他分辨率和长时间环岛尚未实测。
+
+## v0.3.25 黄昏沿岸巡钓、定点接管与进食
+
+- 用远海横纹定位海面，再沿连片的暗褐色水域找到近岸。两侧岸线清晰的缓弯可边转镜边侧移，前方断岸仍会停下调整。碰到桥仍折返，减少黄昏反光、通知条和湿沙误判。
+- 卡在凹湾时延长 S 加方向键的斜退和横移。退后会重新检查岸线，海面消失就停止横移。
+- 开启自动进食并把食物装在 Z 槽。增加按 Z 键位置和字高定位力气数字的检测，兼容偏移的 1080p 界面，无需移动校准器的识别框。
+- 定点模式不再按 W、S 调整站位，能扫描到画面高度 62% 以内的近鱼。改进缩放后的持竿图标和咬钩提示匹配，放宽定点手动抛竿的两帧确认间隔。
+
+### 自建渔场怎么用
+
+单个池塘建议使用第 4 项「原地定点自动钓鱼」。站在池边手持鱼竿，人物面朝水面，把鱼影放在角色遮挡范围外。鱼影筛选用 `all` 或 `gold_first`。可自动寻鱼抛竿，也可在游戏前台手动抛竿，日志显示「接管当前钓鱼状态」后等待咬钩。请保留右下角操作图标。手动抛竿后仍会继续自动找鱼。
+
+要编辑多个站位，进入「路线管理/编辑」，更换地图底图，清空旧路点。左键标记途经点，右键在岸上标记钓点。设置每点条数、循环和新路线名后保存 JSON。第 2 项为多钓点寻路，第 3 项只跑图。
+
+**实机限制**　默认 `localizer_backend: auto` 在多钓点模式下会转用海岸线视觉巡逻，无法按自建地图坐标逐点行走。编辑器生成的朝向从地图中心向外，内池可能朝反。仅更换底图无法提供实机定位。
 
 ## v0.3.24 修复黄昏寻海
 
@@ -262,7 +277,7 @@ python scripts/replay_fishing.py frames --fps 10 --out report.json
 python packaging/build_release.py
 ```
 
-默认输出至 `dist/v0.3.24/PetitPlanetAutoFish/` 和 `dist/PetitPlanetAutoFish-v0.3.24-win-x64.zip`。同版本重新打包时自动新建带序号的程序目录。
+默认输出至 `dist/v0.3.25/PetitPlanetAutoFish/` 和 `dist/PetitPlanetAutoFish-v0.3.25-win-x64.zip`。同版本重新打包时自动新建带序号的程序目录。
 
 ## 八、开源协议与免责声明
 

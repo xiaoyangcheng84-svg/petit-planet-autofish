@@ -334,7 +334,7 @@ class AimAndCastAction(CustomAction):
                 context.target_fish = None
                 return False
             from petit_fish.platform.input_ctrl import MockInputController
-            if not isinstance(context.input, MockInputController):
+            if context.config.mode != FishingMode.FIXED and not isinstance(context.input, MockInputController):
                 posed = live.prepare_cast_pose(context, aligned)
                 if posed is None:
                     context.target_fish = None
@@ -420,9 +420,13 @@ class ResumeFishingRecognizer(CustomRecognition):
     def analyze(self, context: FishingContext, frame: Frame, param: dict[str, Any]) -> RecognitionResult:
         hud = classify_hud(frame) if context.is_live else Hud.UNKNOWN
         now = frame.timestamp
-        confirmed = (hud == Hud.CAST and self._last_cast is not None and 0 < now-self._last_cast <= .35)
+        # 定点手抛时可能恰逢低帧率或进食检查，放宽两次确认的间隔。
+        interval = .85 if context.config.mode == FishingMode.FIXED else .35
+        confirmed = (hud == Hud.CAST and self._last_cast is not None and 0 < now-self._last_cast <= interval)
         self._last_cast = now if hud == Hud.CAST and not confirmed else None
         # 卷轮只在拉线时出现，立即接管以免错过收线窗口。
+        if confirmed or hud == Hud.REEL:
+            logger.info("接管当前钓鱼状态 %s", hud.value)
         return RecognitionResult(confirmed or hud == Hud.REEL, algorithm="ResumeFishing")
 
 

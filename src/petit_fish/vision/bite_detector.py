@@ -83,30 +83,38 @@ class BiteFusionDetector:
         scaled = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         mask = build_hsv_mask(scaled, [self.config.indicator_hsv])
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        th, tw = tpl.shape[:2]
+        base_h, base_w = tpl.shape[:2]
         for contour in contours:
             x, y, w, h = cv2.boundingRect(contour)
-            if not (24 <= w <= 62 and 24 <= h <= 62 and cv2.contourArea(contour) >= 460):
+            if not (24 <= w <= 68 and 24 <= h <= 72 and cv2.contourArea(contour) >= 460):
                 continue
             x0, y0 = max(0, x-21), max(0, y-21)
             patch = scaled[y0:y+h+21, x0:x+w+21]
-            if patch.shape[0] < th or patch.shape[1] < tw:
-                continue
-            _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(patch, tpl, cv2.TM_CCOEFF_NORMED))
-            if score >= .68 and score > result.score:
-                # 仅外圈相似会把其它金色圆标当作咬钩。单独核对中心鱼钩的明暗形状。
-                cx, cy = tw//2, th//2
-                r = min(tw, th)//4
-                symbol = tpl[cy-r:cy+r, cx-r:cx+r]
-                inner = patch[dy+cy-r-3:dy+cy+r+3, dx+cx-r-3:dx+cx+r+3]
-                shape_score = cv2.matchTemplate(cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY),
-                                                cv2.cvtColor(symbol, cv2.COLOR_BGR2GRAY),
-                                                cv2.TM_CCOEFF_NORMED).max()
-                if shape_score < .58:
+            # 先试原尺寸，再按黄色外框估计缩放。两次都须匹配中心的白色鱼钩。
+            factor = .5*(w/base_w + h/base_h)
+            sizes = [1.]
+            if .68 <= factor <= 1.38 and abs(factor-1.) > .06 and abs(w/base_w-h/base_h) < .2:
+                sizes.append(factor)
+            for size in sizes:
+                icon = tpl if size == 1. else cv2.resize(tpl, None, fx=size, fy=size)
+                th, tw = icon.shape[:2]
+                if patch.shape[0] < th or patch.shape[1] < tw:
                     continue
-                result.score = float(score)
-                result.box = PixelRect(origin.x+round((x0+dx)/scale), origin.y+round((y0+dy)/scale),
-                                       round(tw/scale), round(th/scale))
+                _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(patch, icon, cv2.TM_CCOEFF_NORMED))
+                if score >= .68 and score > result.score:
+                    # 仅外圈相似会把其它金色圆标当作咬钩。单独核对中心鱼钩的明暗形状。
+                    cx, cy = tw//2, th//2
+                    r = min(tw, th)//4
+                    symbol = icon[cy-r:cy+r, cx-r:cx+r]
+                    inner = patch[dy+cy-r-3:dy+cy+r+3, dx+cx-r-3:dx+cx+r+3]
+                    shape_score = cv2.matchTemplate(cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY),
+                                                    cv2.cvtColor(symbol, cv2.COLOR_BGR2GRAY),
+                                                    cv2.TM_CCOEFF_NORMED).max()
+                    if shape_score < .58:
+                        continue
+                    result.score = float(score)
+                    result.box = PixelRect(origin.x+round((x0+dx)/scale), origin.y+round((y0+dy)/scale),
+                                           round(tw/scale), round(th/scale))
         if result.score >= 0.68 and result.box is not None:
             result.hit = True
             result.overlays = [OverlayBox(result.box, "HOOK", (10, 220, 255), 2)]

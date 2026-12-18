@@ -101,6 +101,10 @@ def _dock_visible(
     for x,y,w,z,area in cv2.connectedComponentsWithStats(border)[2][1:]:
         # 浮码头是有界平台（40<=w<=310），横贯画面的天空/海天交界线宽度 >310 且贴顶，必须排除
         if 40 <= w <= 310 and z < 1.65*w and area >= 4*w:
+            # 屏幕边缘的棕色通知横幅会完全浮在海上，顶边同样紧邻蓝水。
+            if (x < 52 or x+w > 428) and 25 <= y <= 72 and z <= 26:
+                if sea[y:y+13, x:x+w].mean() > .65:
+                    continue
             return True
     # 侧面有浮筒时木板与海水之间存在间隔，要求至少两块且上下材质吻合。
     blocks = ((h >= 102) & (h <= 123) & (v >= 18) & (v < 166)
@@ -196,14 +200,32 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     levels = centers[good]
     if len(levels) < 4 or np.ptp(levels) < 34 or len(np.unique(np.rint(levels/10))) < 3:
         return empty
-    if night:
-        # 夜间湿沙的反光边缘常被切成多段平行线。真正的板缝沿同一列连续排列，
-        # 不会只挤在一条浪边、再由下方一根阴影线撑大跨度。
-        for col in range(260, 437, 10):
-            rows = centers[good & (starts <= col) & (ends >= col)]
-            if len(rows) >= 5 and np.ptp(rows) >= 58 and len(np.unique(np.rint(rows/12))) >= 5:
-                break
-        else:
-            return empty
+    # 多段反光落在不同列，或只有脚下的湿沙有亮边，都不能当作桥板。
+    # 把每段直线投影到同一列，合并同一条板缝的上下边，检查连续板缝。
+    required = 5 if night else 4
+    slopes = np.tan(np.deg2rad(angles))
+    for col in range(260, 437, 10):
+        crosses = good & (starts <= col) & (ends >= col)
+        if np.count_nonzero(crosses) < required:
+            continue
+        rows = np.sort((centers + slopes*(col - (starts+ends)/2))[crosses])
+        if rows[0] > 156 or np.ptp(rows) < (58 if night else 34):
+            continue
+        seams = [rows[0]]
+        for row in rows[1:]:
+            if row - seams[-1] >= 7:
+                seams.append(row)
+        gaps = np.diff(seams)
+        # 夕阳照亮整片海时，只有一望无际的平行波纹，缺少有限宽度的桥面。
+        top, bottom = max(0, int(rows[0])), min(300, int(rows[-1])+1)
+        if not night and wood[top:bottom].mean() > .66:
+            continue
+        if len(seams) < required:
+            continue
+        groups = np.lib.stride_tricks.sliding_window_view(gaps, required-1)
+        if np.any(groups.max(axis=1) <= np.minimum(38, groups.min(axis=1)*2.5)):
+            break
+    else:
+        return empty
     angle = float(np.median(angles[good])) * (1 if right else -1)
     return PierView(angle, float(np.max(levels)/300), sand, grass, True, sea, exit_side, dock)

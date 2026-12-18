@@ -99,13 +99,18 @@ def _segment_sunset_rippled_sea(
     b, g, r = cv2.split(crop.astype(np.int16))
     violet = ((b-g >= 3) & (b-g <= 22) & (r-g >= -2)
               & (S >= 10) & (S <= 77) & (V >= 58) & (V <= 157))
+    # 夕阳变橙时，近岸水面几乎没有波纹，B/G 接近，亮度常低至 55。
+    # 只从连片的远海横纹向下连通，不能用暗色本身推断水域。
+    bronze = ((b-g >= -11) & (b-g <= 8) & (r-g >= 3) & (r-g <= 58)
+              & (S >= 12) & (S <= 114) & (V >= 45) & (V <= 154))
+    twilight_tone = violet | bronze
     if ui_x2 and ui_y2:
-        violet[:ui_y2, :ui_x2] = False
+        twilight_tone[:ui_y2, :ui_x2] = False
     if px2 > px1 and py2 > py1:
-        violet[py1:py2, px1:px2] = False
+        twilight_tone[py1:py2, px1:px2] = False
     dusk = None
-    if np.count_nonzero(violet) > .06*h*w:
-        soft = violet & (local_std < 8.)
+    if np.count_nonzero(twilight_tone) > .06*h*w:
+        soft = twilight_tone & (local_std < 8.)
         ripples = soft & (mean_gy > 3.8) & (mean_gy > mean_gx*1.45 + 1.)
         if (np.count_nonzero(ripples) > .019*h*w
                 and np.count_nonzero(ripples.any(axis=0)) > .30*w
@@ -240,7 +245,7 @@ def segment_smooth_water(
 
     # 少量蓝色水洼有时会先通过常规检测，不能因此错过主体为灰紫色的海面。
     if (cv2.countNonZero(core) < .18*h*w
-            and np.count_nonzero((b-g >= 3) & (b-g <= 22) & (r-g >= -2) & (sat < 78) & visible) > .10*h*w):
+            and np.count_nonzero((b-g >= -11) & (b-g <= 22) & (r-g >= -2) & (sat < 115) & visible) > .10*h*w):
         dusk, pure_dusk = _segment_sunset_rippled_sea(crop, hsv, gray, std, full_frame_size, offset, config)
         if cv2.countNonZero(dusk) > 2*cv2.countNonZero(core):
             return dusk, pure_dusk
@@ -568,8 +573,8 @@ class FishShadowDetector:
             s_lo = max(24, min(142, med_s - 45))
         dark = ((water > 0) & hue_ok & (s > s_lo)
                 & (cv2.subtract(local_v, v) >= 7) & (cv2.subtract(bg, v) >= 10))
-        if med_h >= 135 and med_s < 74:
-            # 紫色水里鱼群仍然偏青，只接受明显暗于周围的青色轮廓，不聚合暖色浪谷。
+        if (med_h >= 135 or med_h <= 18) and med_s < 115 and med_v < 155:
+            # 晚霞下鱼群仍然偏青，只接受明显暗于周围的青色轮廓，不聚合暖色浪谷。
             dark = ((water > 0) & (h >= 78) & (h <= 115) & (s >= 26) & (s < 132)
                     & (cv2.subtract(local_v, v) >= 21) & (cv2.subtract(bg, v) >= 16))
         _, _, stats, centers = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
@@ -753,10 +758,10 @@ class FishShadowDetector:
             & hue_ok
             & (S >= fish_s_lo)
         )
-        twilight = med_h >= 135 and med_s < 74
-        if twilight:
+        twilight = (med_h >= 135 or med_h <= 18) and med_s < 115 and med_v < 155
+        if twilight and local_v is not None:
             dark_cond |= ((H >= 78) & (H <= 115) & (S >= 26) & (S < 132)
-                          & (contrast >= 18) & (V <= abs_v_cap))
+                          & (contrast >= 18) & (V <= cv2.subtract(local_v, 18)))
         if night_blue:
             body = _night_body(hsv, local_v)
             dark_cond |= body & (contrast >= 3) & (v_std25 < 14)
@@ -830,7 +835,10 @@ class FishShadowDetector:
                     eff_base = ring_sea_med
                 eff_core_delta = max(6., min(eff_core_delta, eff_base*.062))
             if is_warm_rippled_sea:
-                eff_core_delta = max(eff_core_delta, 36.0)
+                # 晚霞照成褐色的水里，暗青色鱼身与暖色浪谷可用色相区分。
+                hues = H[by:by+bh, bx:bx+bw][sub_dark_bool]
+                cool = twilight and np.mean((hues >= 78) & (hues <= 115)) > .8
+                eff_core_delta = max(eff_core_delta, 18. if cool else 36.)
             if local_v is not None:
                 if p15 > eff_base - eff_core_delta:
                     continue

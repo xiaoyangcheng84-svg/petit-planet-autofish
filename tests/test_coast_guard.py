@@ -43,6 +43,39 @@ class TestCoastGuard(unittest.TestCase):
         self.ctx.input = MockInputController()
         self.nav = CoastlineVisualNavigator(self.ctx)
 
+    def test_sloped_shore_turns_while_sliding(self):
+        for direction, sign in [("ccw", -1), ("clockwise", 1)]:
+            nav = CoastlineVisualNavigator(self.ctx, direction)
+            left, right = (.60, .39) if sign < 0 else (.39, .60)
+            obs = CoastlineObservation(True, .55, (.53+.1*sign, .32), .49, 18*sign,
+                                       coast_y_left=left, coast_y_right=right)
+            for t in [2., 2.2, 2.4]:
+                status, dx, side, key = nav.coast_controls(obs, t)
+                self.assertEqual((status, side, key), ("COAST_SLIDE", True, None))
+                self.assertGreater(dx*sign, 0)
+                self.assertTrue(nav.can_lock_fish(obs))
+
+    def test_back_and_strafe_keep_side_key_longer(self):
+        obs = CoastlineObservation(True, .46, (.54,.3), .41, 8., coast_y_left=.36, coast_y_right=.53)
+        self.ctx.fish_detector.extract_coastline.return_value = obs
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+                patch.object(self.nav, "_hold_keys", return_value=True) as hold:
+            for back, side in [(.50, .85), (.68, 1.05)]:
+                self.assertTrue(self.nav._unstuck_hop(obs, Frame(ramp())))
+                self.assertEqual(hold.call_args_list[-2].args, (["d","s"], back))
+                self.assertEqual(hold.call_args_list[-1].args, (["d"], side))
+
+    def test_sunset_stripes_and_notification_are_not_a_pier(self):
+        img = np.full((300,480,3), (105,155,204), np.uint8)
+        for y in range(75,260,17):
+            cv2.line(img, (0,y), (479,y), (61,102,143), 2)
+        self.assertFalse(inspect_pier(img, True).visible)
+        img[:175] = (150,105,6)
+        img[175:] = (60,43,69)
+        img[60:90,350:478] = (83,115,157)
+        for right in (True,False):
+            self.assertFalse(inspect_pier(img,right).dock)
+
     def test_pier_shadow_does_not_mean_far_from_sea(self):
         # 旧版 15:01:10 至 15:01:25 的岸线数据，海面占比在 11% 至 26% 波动。
         samples = [(.19,.41),(.15,.41),(.26,.41),(.22,.41),(.19,.40),(.18,.42),

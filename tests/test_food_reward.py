@@ -14,7 +14,7 @@ from petit_fish.fishing.actions import LowStaminaRecognizer
 from petit_fish.fishing.daily_reward import DailyReward, reward_footer
 from petit_fish.fishing.food import eat_food, stamina_message, tool_notice
 from petit_fish.platform.input_ctrl import MockInputController
-from petit_fish.vision.fishing_hud import empty_meter
+from petit_fish.vision.fishing_hud import empty_meter, stamina_warning
 
 
 def ocr_result(text):
@@ -61,6 +61,17 @@ class TestFoodReward(unittest.TestCase):
         self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], ["z"])
         frame.image[650:,950:] = 0
         self.assertFalse(empty_meter(frame))
+
+    def test_1080_shifted_food_slot_uses_z_and_ignores_quantity(self):
+        for value in (0, 1, 3, 5, 15):
+            im = np.full((1080,1920,3), (94,130,71), np.uint8)
+            ink = (46,97,197) if value < 10 else (239,246,250)
+            cv2.putText(im, str(value), (1660,936), 0, .96, ink, 3)
+            cv2.rectangle(im, (1745,949), (1785,978), (45,56,65), -1)
+            cv2.putText(im, "13", (1790,950), 0, .8, (239,245,251), 2)
+            self.assertIsNone(stamina_warning(Frame(im)))
+            cv2.putText(im, "Z", (1757,972), 0, .71, (239,245,251), 3)
+            self.assertIs(stamina_warning(Frame(im)), value < 10)
 
     def test_tool_text_and_disabled(self):
         frame = depleted()

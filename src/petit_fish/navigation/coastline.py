@@ -219,7 +219,7 @@ class CoastlineVisualNavigator:
             keys.append(forward)
             self._forward_allowed = now_u + self._FORWARD_SEC + self._REST_SEC
         backed = self.cfg.move_back_key in keys
-        back_sec = .34 if self._unstuck_level == 2 else .25
+        back_sec = .68 if self._unstuck_level == 2 else .50
         logger.info("遇障短步绕行(L%d) %s 海面=%.0f%%", self._unstuck_level, "+".join(keys), obs.water_ratio*100)
         self.context.character_facing = "unknown"
         if not self._hold_keys(keys, back_sec if backed else (.48 if reversed_dir else .36), with_sprint=False,
@@ -228,7 +228,7 @@ class CoastlineVisualNavigator:
         if backed:
             # 轻退离岸后短暂抑制 W，确保紧接着的横向绕行能真正滑过礁石/凹湾而不被 W 拉回死角
             now_after = time.perf_counter()
-            self._forward_allowed = max(self._forward_allowed, now_after + 0.95)
+            self._forward_allowed = max(self._forward_allowed, now_after + 1.4)
             self._returning = False
         if frame is None:
             return True
@@ -243,7 +243,9 @@ class CoastlineVisualNavigator:
             return True
         if abs(after.water_center_norm[0] - .53) > .24:
             return True
-        glide_sec = .78 if self._unstuck_level == 2 else (.52 if reversed_dir else .60)
+        glide_sec = .52 if reversed_dir else .60
+        if backed:
+            glide_sec = 1.05 if self._unstuck_level == 2 else .85
         return self._hold_keys([side], glide_sec, with_sprint=False, jump_after=.16)
 
     def _repeat_approach(self, frame: Frame, now: float, y: float) -> bool:
@@ -549,6 +551,11 @@ class CoastlineVisualNavigator:
         if self._returning:
             return "RETURN_SEA", dx, False, self.cfg.move_forward_key
         if cove_face:
+            # 两侧岸线都在眼前时，顺着斜岸慢走并转镜。前方断岸或正远离海时仍停步。
+            if (cove_pinned and not bend and not falling and y >= .42
+                    and behind is not None and behind >= .34 and abs(offset) <= .115
+                    and abs(self._slope) <= 23 and abs(turn) <= 30):
+                return "COAST_SLIDE", dx, True, None
             return "FACE_SEA", dx, False, None
         if obs.water_ratio < .30 or bend or falling or y < .415:
             return "COAST_SLIDE", dx, True, None

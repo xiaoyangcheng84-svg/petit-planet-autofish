@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from petit_fish.core.config import load_config
-from petit_fish.core.types import Frame, FishingStats
+from petit_fish.core.types import Frame, FishingStats, FishingMode
+from petit_fish.fishing.actions import ResumeFishingRecognizer, BiteFusionRecognizer
+from petit_fish.vision.bite_detector import BiteFusionDetector
 from petit_fish.fishing.live import align, cast, prepare_cast_pose, scan_ready
 from petit_fish.platform.input_ctrl import MockInputController, PostMessageController, SendInputController
 from petit_fish.vision.fish_shadow import FishShadowDetector
@@ -104,6 +106,34 @@ class TestDrag(unittest.TestCase):
         # 连续抛竿受阻自动跳过当前鱼影并继续巡逻，绝不触发 engine.pause 停机
         self.ctx.engine.pause.assert_not_called()
         self.assertGreater(self.ctx.skip_fish_until, 0.0)
+
+    def test_fixed_near_pond_fish_without_steps(self):
+        f = scene((800,450))
+        self.assertFalse(scan_ready(self.ctx, f).hit)
+        self.ctx.config.mode = FishingMode.FIXED
+        self.ctx.last_frame = f
+        target = self.ctx.target_fish = scan_ready(self.ctx, f).detail["best"]
+        self.assertEqual(align(self.ctx, target.center, use_current=True), target.center)
+        self.assertEqual(prepare_cast_pose(self.ctx, target.center), target.center)
+        self.assertFalse(self.ctx.input.events)
+
+    def test_fixed_manual_cast_and_bite_at_scaled_ui(self):
+        self.ctx.is_live = True
+        self.ctx.config.mode = FishingMode.FIXED
+        self.ctx.bite_detector = BiteFusionDetector(self.ctx.config.bite)
+        for scale in (.8, 1., 1.25):
+            im = np.full((800,1280,3), (140,98,4), np.uint8)
+            rod = cv2.resize(template("hud_rod"), None, fx=scale, fy=scale)
+            y, x = round(800-77*scale), round(1280-84*scale)
+            im[y:y+len(rod), x:x+rod.shape[1]] = rod
+            recognize = ResumeFishingRecognizer()
+            self.assertFalse(recognize.analyze(self.ctx, Frame(im,1.), {}).hit)
+            self.assertTrue(recognize.analyze(self.ctx, Frame(im,1.48), {}).hit)
+            self.assertFalse(BiteFusionRecognizer().analyze(self.ctx, Frame(im), {}).hit)
+            factor = scale*800/1080
+            hook = cv2.resize(template("real_bite_hook"), None, fx=factor, fy=factor)
+            im[420:420+len(hook), 245:245+hook.shape[1]] = hook
+            self.assertTrue(BiteFusionRecognizer().analyze(self.ctx, Frame(im), {}).hit)
 
     def test_prepare_cast_pose_turns_character_toward_sea_and_steps_for_far_fish(self):
         # 1) 横移后身体朝右侧，抛竿前自动轻点 w 扭正朝向

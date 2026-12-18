@@ -125,6 +125,23 @@ class TestAllWeatherSea(unittest.TestCase):
         self.assertEqual(res.detail["best"].label, "shoal")
         self.assertLess(abs(res.box.center[0]-388), 20)
 
+    def test_bronze_water_follows_sloping_bank_below_last_wave(self):
+        img = np.full((600, 960, 3), (42, 55, 174), np.uint8)
+        y, x = np.mgrid[:600, :960]
+        line = 310 - .30*(x-480)
+        img[y < line+25] = (68, 114, 73)
+        img[y < line] = (55, 58, 74)
+        waves = 7*np.sin(y[:150]*.46 + x[:150]*.022)
+        img[:150] = np.uint8(waves[:, :, None] + (76, 80, 117))
+        coast = self.det.extract_coastline(Frame(img))
+        self.assertAlmostEqual(coast.coast_y_center_norm, .51, delta=.035)
+        self.assertLess(coast.coast_slope_deg, -13)
+        self.assertFalse(self.det.detect(Frame(img)).hit)
+        cv2.ellipse(img, (365, 220), (10, 17), 18, 0, 360, (48, 47, 30), -1)
+        self.assertTrue(self.det.detect(Frame(img)).hit)
+        img[:150] = (55, 58, 74)
+        self.assertFalse(self.det.extract_coastline(Frame(img)).has_water)
+
     def test_flat_violet_ground_and_single_edge_do_not_seed_sea(self):
         img = np.full((600,960,3), (92,84,94), np.uint8)
         img[234:] = (86,78,90)
