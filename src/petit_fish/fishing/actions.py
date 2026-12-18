@@ -26,6 +26,7 @@ from petit_fish.core.types import (
 from petit_fish.fishing import live
 from petit_fish.fishing.daily_reward import DailyReward
 from petit_fish.fishing.food import can_eat, eat_food, food_hud
+from petit_fish.fishing.new_fish_dialog import NewFishDialog
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.fishing.tension_controller import TensionReelController
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
@@ -80,6 +81,7 @@ class FishingContext:
         self.tension_controller = TensionReelController(config.tension)
         self.ocr = LazyOCRRecognizer()
         self.daily_reward = DailyReward()
+        self.new_fish_dialog = NewFishDialog()
 
         # 自动寻路子系统（小地图定位 + 路线引擎 + 纯视觉海岸线巡航）
         self.localizer = UnifiedLocalizer(config.navigation, project_root=project_root)
@@ -99,6 +101,8 @@ class FishingContext:
         self.eat_backoff_until: float = 0.0
         self.patrol_step_idx: int = 0
         self.last_reel_outcome: str = "unknown"
+        self.recent_reel_lost_hud_at: float = 0.0
+        self.recent_reel_was_gold: bool = False
 
     def _init_navigator(self) -> None:
         route_path = resolve_project_path(self.config.navigation.route_path, self.project_root)
@@ -146,7 +150,9 @@ class FishingContext:
         return frame
 
     def handle_overlay(self, frame: Frame) -> bool:
-        return self.daily_reward.handle(self, frame)
+        if self.daily_reward.handle(self, frame):
+            return True
+        return self.new_fish_dialog.handle(self, frame)
 
     def publish_state(self) -> None:
         self.event_bus.publish("stats", **self.stats.snapshot())
@@ -658,12 +664,15 @@ class SkipSettlementAction(CustomAction):
         )
 
         if reco.algorithm == "CatchBanner":
-            # 普通渔获自动收起；跳过动画时按空格会触发跳跃。
+            # 普通渔获自动收起；跳过动画时按空格会触发跳跃。若期间弹出新鱼对话框则由对话框处理器点击结束。
             deadline = time.perf_counter()+4.
             while not context.is_stopped() and time.perf_counter() < deadline:
                 frame = context.grab_frame()
                 if frame is None or classify_hud(frame) == Hud.READY:
                     break
+                if classify_hud(frame) == Hud.UNKNOWN and getattr(context, "new_fish_dialog", None) is not None:
+                    if context.new_fish_dialog.handle(context, frame, count_catch=False):
+                        break
                 if not context.wait_interruptible(.09):
                     return False
             context.target_fish = None

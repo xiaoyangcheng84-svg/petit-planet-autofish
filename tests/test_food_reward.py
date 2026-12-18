@@ -13,8 +13,9 @@ from petit_fish.core.types import Frame, RecognitionResult
 from petit_fish.fishing.actions import LowStaminaRecognizer
 from petit_fish.fishing.daily_reward import DailyReward, reward_footer
 from petit_fish.fishing.food import eat_food, food_drawer_open, stamina_message, tool_notice
+from petit_fish.fishing.new_fish_dialog import NewFishDialog, dialogue_box_candidate
 from petit_fish.platform.input_ctrl import MockInputController
-from petit_fish.vision.fishing_hud import empty_meter, stamina_warning
+from petit_fish.vision.fishing_hud import Hud, empty_meter, stamina_warning
 
 
 def ocr_result(text):
@@ -127,3 +128,70 @@ class TestFoodReward(unittest.TestCase):
         self.assertTrue(eat_food(self.ctx))
         keys2 = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
         self.assertEqual(keys2, ["z", "esc"])
+
+    def test_new_fish_dialog_clicks_through_multipage_and_credits_catch(self):
+        # 1) 构造底部中央暖米白对话框气泡，应通过视觉预筛
+        import time
+        from unittest.mock import patch
+
+        dlg_img = np.full((800, 1280, 3), (75, 110, 145), np.uint8)
+        cv2.rectangle(dlg_img, (260, 560), (1020, 745), (218, 236, 245), -1)
+        for y in (615, 655, 695):
+            cv2.line(dlg_img, (320, y), (920, y), (55, 60, 72), 4)
+        dlg_frame = Frame(dlg_img)
+        self.assertTrue(dialogue_box_candidate(dlg_frame))
+
+        # 2) 收线后进入新鱼双页对话（第 1 页含“钓到了”，第 2 页纯趣味科普文案），须连续左键点击 2 次直至回到 Hud.READY 并计入渔获
+        ready_frame = Frame(np.full((800, 1280, 3), (60, 120, 80), np.uint8))
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.recent_reel_lost_hud_at = time.perf_counter()
+        self.ctx.recent_reel_was_gold = True
+        self.ctx.stats.catches = 0
+        self.ctx.stats.gold_catches = 0
+        self.ctx.stats.missed_bites = 1
+        self.ctx.navigator = None
+        self.ctx.grab_frame.side_effect = [dlg_frame, dlg_frame, ready_frame]
+        # 依次返回：页1底部、页1顶部、页2底部、页2顶部
+        self.ctx.ocr.recognize.side_effect = [
+            ocr_result("太好了！钓到了从未见过的星光鱼！"),
+            RecognitionResult(False, 0.0, detail={"matched_texts": []}),
+            ocr_result("听说它喜欢在月光下吹泡泡，已收入图鉴。"),
+            RecognitionResult(False, 0.0, detail={"matched_texts": []}),
+        ]
+        handler = NewFishDialog()
+        with patch("petit_fish.fishing.new_fish_dialog.classify_hud",
+                   side_effect=[Hud.UNKNOWN, Hud.UNKNOWN, Hud.UNKNOWN, Hud.UNKNOWN, Hud.UNKNOWN, Hud.READY]):
+            self.assertTrue(handler.handle(self.ctx, dlg_frame))
+        clicks = [e for e in self.ctx.input.events if e[1] == "mouse_down"]
+        self.assertEqual(len(clicks), 2)
+        self.assertEqual(self.ctx.stats.catches, 1)
+        self.assertEqual(self.ctx.stats.gold_catches, 1)
+        self.assertEqual(self.ctx.stats.missed_bites, 0)
+        self.assertEqual(self.ctx.recent_reel_lost_hud_at, 0.0)
+
+    def test_new_fish_dialog_never_clicks_menus_shop_friends_or_empty_cutscene(self):
+        import time
+        from unittest.mock import patch
+
+        dlg_img = np.full((800, 1280, 3), (75, 110, 145), np.uint8)
+        cv2.rectangle(dlg_img, (260, 560), (1020, 745), (218, 236, 245), -1)
+        for y in (615, 655, 695):
+            cv2.line(dlg_img, (320, y), (920, y), (55, 60, 72), 4)
+        dlg_frame = Frame(dlg_img)
+
+        # 商城/ESC设置/好友面板/空文字特写动画 均绝不可点击
+        cases = [
+            ("shop", ocr_result("点击屏幕继续"), ocr_result("购买物品 取消")),
+            ("esc_menu", ocr_result("返回登录 退出游戏"), RecognitionResult(False, 0.0, detail={"matched_texts": []})),
+            ("friends", ocr_result("联机设置 星空码"), RecognitionResult(False, 0.0, detail={"matched_texts": []})),
+            ("cutscene_no_text", RecognitionResult(False, 0.0, detail={"matched_texts": []}), RecognitionResult(False, 0.0, detail={"matched_texts": []})),
+        ]
+        for name, bot_ocr, top_ocr in cases:
+            with self.subTest(case=name):
+                self.ctx.input = MockInputController()
+                self.ctx.recent_reel_lost_hud_at = time.perf_counter()
+                self.ctx.ocr.recognize.side_effect = [bot_ocr, top_ocr]
+                handler = NewFishDialog()
+                with patch("petit_fish.fishing.new_fish_dialog.classify_hud", return_value=Hud.UNKNOWN):
+                    self.assertFalse(handler.handle(self.ctx, dlg_frame))
+                self.assertFalse(self.ctx.input.events, f"{name} 不应触发新鱼对话框点击")

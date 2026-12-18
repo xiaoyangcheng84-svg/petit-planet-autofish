@@ -411,6 +411,8 @@ def reel(ctx: FishingContext) -> bool:
     last_reason = ""
     red_taps = 0
     outcome = "timeout"
+    last_hud = Hud.UNKNOWN
+    was_gold = bool(ctx.target_fish and getattr(ctx.target_fish, "is_gold", False))
     banner_frames = 0
     poll_sec = max(0.005, cfg.poll_interval_ms / 1000)
     try:
@@ -428,6 +430,7 @@ def reel(ctx: FishingContext) -> bool:
             now = time.perf_counter()
             grab_dt = max(0.0, now - grab_t0)
             hud = classify_hud(frame)
+            last_hud = hud
             if hud == Hud.UNKNOWN and had_reel:
                 # 角色、浪花短暂遮住卷轮时先松键观察，保留当前拉线，禁止盲按。
                 if down:
@@ -502,6 +505,13 @@ def reel(ctx: FishingContext) -> bool:
         ctx.last_reel_outcome = outcome
         ctx.publish_state()
     log.info("收线结果=%s 卷轮=%s 红线短点=%d 耗时=%.2fs", outcome, had_reel, red_taps, time.perf_counter() - started)
+    if outcome == "lost_hud" and had_reel and last_hud == Hud.UNKNOWN:
+        # 钓到新鱼时会先切入全屏特写动画 (Hud.UNKNOWN)，随后弹出需点击结束的新鱼对话框；记录时间窗供覆盖层接管。
+        ctx.recent_reel_lost_hud_at = time.perf_counter()
+        ctx.recent_reel_was_gold = was_gold
+    else:
+        ctx.recent_reel_lost_hud_at = 0.0
+        ctx.recent_reel_was_gold = False
     if outcome != "caught":
         ctx.stats.missed_bites += 1
         ctx.target_fish = None
