@@ -58,7 +58,8 @@ def side_shadow(image: np.ndarray, water: np.ndarray, offset: PixelRect) -> Pixe
             body = hsv[y:y+h,x:x+w][labels[y:y+h,x:x+w] == k]
             ch, _, cv = np.median(body, axis=0)
             bh, _, bv = np.median(patch[rim], axis=0)
-            if ch-bh < 7 or bv-cv < 11 or np.std(body[:, 2]) > 11:
+            # 亮暗斑驳的草地阴影也会有蓝色核心，近鱼外围应是相对平滑的水面。
+            if ch-bh < 7 or bv-cv < 11 or np.std(body[:, 2]) > 11 or np.std(patch[rim, 2]) > 12:
                 continue
             return PixelRect(int(x+x0), int(y+y0), int(w), int(h))
     return None
