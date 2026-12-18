@@ -68,8 +68,49 @@ def stamina_message(ctx: FishingContext, frame: Frame) -> bool:
         return False
 
 
+def food_drawer_open(frame: Frame) -> bool:
+    """识别按 Z 后弹出的右侧浅米白「消耗品 / 食物选择栏」抽屉，兼容 4:3 / 16:10 / 16:9 / 21:9。
+
+    仅当右侧顶到底均覆盖连续暖米白底板、且左侧主视野不是大片米白时返回 True，
+    避免把进食动画中短暂隐藏的 HUD 误判为食物选择栏而误按 Esc 打开游戏主菜单。
+    """
+    h, w = frame.height, frame.width
+    if h < 160 or w < 240:
+        return False
+    s = h / 800.0
+    x0 = max(0, w - round(390 * s))
+    x1 = max(x0 + 16, w - round(6 * s))
+    panel = frame.image[:, x0:x1]
+    if panel.size == 0:
+        return False
+    ps = cv2.resize(panel, (146, 300), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(ps, cv2.COLOR_BGR2HSV)
+    b = ps[:, :, 0].astype(np.int16)
+    g = ps[:, :, 1].astype(np.int16)
+    r = ps[:, :, 2].astype(np.int16)
+    cream = (hsv[:, :, 1] <= 58) & (hsv[:, :, 2] >= 205) & (r >= b + 6) & (g >= b + 4)
+    top_r = float(cream[6:95, :].mean())
+    mid_r = float(cream[95:205, :].mean())
+    bot_r = float(cream[205:294, :].mean())
+    edge_r = float(cream[20:280, -28:].mean())
+    if not (top_r >= 0.30 and mid_r >= 0.30 and bot_r >= 0.30 and edge_r >= 0.50):
+        return False
+    left_end = max(16, x0 - round(40 * s))
+    left = frame.image[:, :left_end]
+    if left.size:
+        ls = cv2.resize(left, (180, 200), interpolation=cv2.INTER_AREA)
+        lhsv = cv2.cvtColor(ls, cv2.COLOR_BGR2HSV)
+        lb = ls[:, :, 0].astype(np.int16)
+        lg = ls[:, :, 1].astype(np.int16)
+        lr = ls[:, :, 2].astype(np.int16)
+        left_cream = float(((lhsv[:, :, 1] <= 58) & (lhsv[:, :, 2] >= 205) & (lr >= lb + 6) & (lg >= lb + 4)).mean())
+        if left_cream >= 0.35:
+            return False
+    return True
+
+
 def eat_food(ctx: FishingContext) -> bool:
-    """停步后再按快捷键。只有仍看到低力气数字才允许补按一次。"""
+    """停步后再按快捷键。只有仍看到低力气数字才允许补按一次；仅确认弹出食物选择栏时才按 Esc 关闭。"""
     if not can_eat(ctx):
         return False
     key = ctx.config.input.food_hotkey
@@ -94,7 +135,12 @@ def eat_food(ctx: FishingContext) -> bool:
         log.info("力气不足，按 [%s] 吃食物（第 %d 次）", key.upper(), attempt+1)
         ctx.input.press_action(key, hold_ms=130)
         ctx.last_eat_time = time.perf_counter()
-        for delay in (.95, .6, .65):
+        hud = Hud.UNKNOWN
+        post = before
+        drawer_hits = 0
+        ready_low_hits = 0
+        # 进食动画与体力条恢复实测可达 2.4~3.2s，延长等待避免动画未结束误判界面异常
+        for delay in (.95, .65, .65, .65, .65):
             if not ctx.wait_interruptible(delay):
                 return False
             post = ctx.grab_frame()
@@ -102,6 +148,7 @@ def eat_food(ctx: FishingContext) -> bool:
                 return False
             hud = classify_hud(post)
             if hud == Hud.READY or (hud == Hud.UNKNOWN and empty_meter(post)):
+                drawer_hits = 0
                 low = stamina_warning(post)
                 hud = Hud.READY
                 if low is False:
@@ -109,19 +156,41 @@ def eat_food(ctx: FishingContext) -> bool:
                     ctx.publish_state()
                     log.info("已确认力气数字恢复正常")
                     return True
+                if low is True:
+                    ready_low_hits += 1
+                    if ready_low_hits >= 3:
+                        break
                 # 动画中食物槽可能短暂消失，等下一帧核实。
             elif hud != Hud.UNKNOWN:
                 return False
+            elif food_drawer_open(post):
+                drawer_hits += 1
+                if drawer_hits >= 2:
+                    log.warning("按 [%s] 后确认弹出食物选择栏（可能食物已耗尽或未装备），按 Esc 关闭并暂停进食 60 秒", key.upper())
+                    ctx.eat_backoff_until = time.perf_counter() + 60.
+                    ctx.input.press_key("esc", hold_ms=65)
+                    return ctx.wait_interruptible(.45)
+            else:
+                drawer_hits = 0
         if hud == Hud.READY and low is None:
             log.info("进食后食物槽已隐藏，未能核实力气，暂不补按")
             return True
         if hud == Hud.UNKNOWN:
             if reward_footer(post) is not None:
                 return False
-            log.warning("进食后界面未恢复，关闭可能的食物选择栏，暂停进食 60 秒")
+            # 严禁在未确认右侧食物选择栏时盲按 Esc，否则会在主界面直接弹出游戏 ESC 系统菜单。
+            if food_drawer_open(post):
+                if not ctx.wait_interruptible(.15):
+                    return False
+                recheck = ctx.grab_frame()
+                if recheck is not None and classify_hud(recheck) == Hud.UNKNOWN and food_drawer_open(recheck):
+                    log.warning("按 [%s] 后确认弹出食物选择栏（可能食物已耗尽或未装备），按 Esc 关闭并暂停进食 60 秒", key.upper())
+                    ctx.eat_backoff_until = time.perf_counter() + 60.
+                    ctx.input.press_key("esc", hold_ms=65)
+                    return ctx.wait_interruptible(.45)
+            log.warning("进食后界面暂未恢复且未检测到食物选择栏，不按 Esc 以免误开菜单，暂停进食 60 秒")
             ctx.eat_backoff_until = time.perf_counter() + 60.
-            ctx.input.press_key("esc", hold_ms=65)
-            return ctx.wait_interruptible(.45)
+            return False
     ctx.eat_backoff_until = time.perf_counter() + 60.
     log.warning("两次进食后仍然力气不足，请检查快捷食物和键位，60 秒后重试")
     return True

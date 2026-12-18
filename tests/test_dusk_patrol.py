@@ -234,6 +234,65 @@ class TestDuskPatrol(unittest.TestCase):
         downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
         self.assertIn("w", downs, "刚刚后退导致遮挡时，全向寻海未见海应自动前移脱出遮挡")
 
+    def test_unfitted_coastline_fallback_never_triggers_step_land_and_caps_consecutive_backups(self):
+        # 1) 全水面 ROI 未拟合出真实岸线（y=0.68 兜底值）必须标记 coast_fitted=False，并走侧移而非 STEP_LAND 按 S
+        from petit_fish.core.types import PixelRect
+        from petit_fish.vision.fish_shadow import FishShadowDetector
+
+        full_water = np.full((372, 880), 255, np.uint8)
+        raw_obs = FishShadowDetector._coast_geometry(
+            full_water, PixelRect(40, 36, 880, 372), Frame(np.zeros((600, 960, 3), np.uint8))
+        )
+        self.assertTrue(raw_obs.has_water)
+        self.assertFalse(raw_obs.coast_fitted)
+        self.assertAlmostEqual(raw_obs.coast_y_center_norm, 0.68, places=2)
+        status, _, side, key = self.nav.coast_controls(raw_obs, 1.0)
+        self.assertEqual(status, "COAST_SLIDE")
+        self.assertTrue(side)
+        self.assertIsNone(key)
+
+        # 2) 真实拟合岸线贴脚时最多连续后退 2 次，第 3 次强制改为侧移脱出，避免原地反复按 S 退入内陆
+        close_real = CoastlineObservation(True, .68, (.53, .36), .63, 2.5, coast_fitted=True)
+        r1 = self.nav.coast_controls(close_real, 2.0)
+        r2 = self.nav.coast_controls(close_real, 3.0)
+        r3 = self.nav.coast_controls(close_real, 4.0)
+        self.assertEqual((r1[0], r1[3]), ("STEP_LAND", "s"))
+        self.assertEqual((r2[0], r2[3]), ("STEP_LAND", "s"))
+        self.assertEqual((r3[0], r3[2], r3[3]), ("COAST_SLIDE", True, None))
+
+    def test_360_sweep_requires_real_coastline_and_recover_avoids_direction_ping_pong(self):
+        # 1) 360° 巡扫遇到未拟合岸线的纯水面兜底值 (coast_fitted=False, y=0.68, slope=0) 不可误判成功，须继续扫到真实岸线
+        lost = CoastlineObservation(False, .0, (.5, .5), .5, 0., coast_fitted=False)
+        unfitted = CoastlineObservation(True, .72, (.53, .37), .68, 0., coast_fitted=False)
+        real_coast = CoastlineObservation(True, .40, (.53, .31), .43, 4.2, coast_fitted=True)
+        self.nav._last_sea_side = 1
+        self.ctx.wait_interruptible.return_value = True
+        rng = np.random.default_rng(101)
+        frames = [Frame(rng.integers(0, 255, (300, 480, 3), dtype=np.uint8)) for _ in range(12)]
+        self.ctx.grab_frame.side_effect = frames
+        self.ctx.fish_detector = MagicMock()
+        self.ctx.fish_detector.extract_coastline.side_effect = [unfitted, unfitted, real_coast, real_coast, real_coast]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            ok = self.nav._auto_recover_sea(lost, frames[0])
+        self.assertTrue(ok)
+        turns = [e[2]["dx"] for e in self.ctx.input.events if e[1] == "move_relative"]
+        self.assertGreaterEqual(len(turns), 3, "遇到纯水面兜底值不应提前停止，须继续扫到第 3 步真实岸线")
+
+        # 2) 多轮移位对海恢复时在第 2 轮切一次方向后，第 3/4 轮必须保持同向持续脱出，绝不每轮左右来回拉锯
+        self.nav._recover_rounds = 0
+        self.nav.direction = "clockwise"
+        corner = CoastlineObservation(True, .20, (.22, .40), .42, -26.0, coast_fitted=True)
+        self.ctx.grab_frame.side_effect = None
+        self.ctx.grab_frame.return_value = Frame(np.full((300, 480, 3), 80, np.uint8))
+        self.ctx.fish_detector.extract_coastline.side_effect = None
+        self.ctx.fish_detector.extract_coastline.return_value = corner
+        dirs = []
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            for _ in range(4):
+                self.nav._auto_recover_sea(corner, self.ctx.grab_frame.return_value)
+                dirs.append(self.nav.direction)
+        self.assertEqual(dirs, ["clockwise", "ccw", "ccw", "ccw"])
+
 
 if __name__ == "__main__":
     unittest.main()

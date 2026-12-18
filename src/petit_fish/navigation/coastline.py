@@ -62,6 +62,8 @@ class CoastlineVisualNavigator:
         self._recent_shore: tuple[float, float] | None = None
         self._slide_start_y = 0.
         self._back_allowed = 0.
+        self._step_land_streak = 0
+        self._step_land_last_at = -math.inf
         self._last_water_at = -math.inf
         self._verify_water = False
         self._seek_steps = 0
@@ -421,7 +423,7 @@ class CoastlineVisualNavigator:
                 elif abs(scaled) < 10:
                     scaled = 10 if scaled > 0 else -10
                 dx = max(-cap, min(cap, scaled))
-        elif side or status in ("RETURN_SEA", "STEP_LAND"):
+        elif side or status == "RETURN_SEA":
             if self._travel_since is None:
                 self._travel_since = now
             if self._travel_last_ts is None or now - self._travel_last_ts > 1.2:
@@ -429,8 +431,10 @@ class CoastlineVisualNavigator:
             else:
                 self._travel_accum += min(0.30, max(0.0, now - self._travel_last_ts))
             self._travel_last_ts = now
+            coast_fitted = getattr(obs, "coast_fitted", True)
             centered_sea = (
                 obs.has_water
+                and coast_fitted
                 and obs.water_ratio >= 0.25
                 and abs(obs.water_center_norm[0] - 0.53) <= 0.14
                 and abs(obs.coast_slope_deg) <= 18.0
@@ -438,7 +442,10 @@ class CoastlineVisualNavigator:
             if (now - self._travel_since >= .35) or self._travel_accum >= .35 or centered_sea:
                 self._idle_turns = 0
                 self._turn_damp = 1.0
+            if (now - self._travel_since >= 1.5) or self._travel_accum >= 1.5 or centered_sea:
                 self._recover_rounds = 0
+            if side and obs.coast_y_center_norm <= .56 and obs.water_ratio <= .72 and self._travel_accum >= .6:
+                self._step_land_streak = 0
         else:
             self._travel_since = None
         if dx:
@@ -492,6 +499,7 @@ class CoastlineVisualNavigator:
         self._travel_since = None
         self._travel_accum = 0.0
         self._travel_last_ts = None
+        self._step_land_streak = 0
         self._clear_search()
 
     def _clear_search(self) -> None:
@@ -625,10 +633,24 @@ class CoastlineVisualNavigator:
             self._last_turn = now
         if hard_face:
             return "FACE_SEA", dx, False, None
+        coast_fitted = getattr(obs, "coast_fitted", True)
         if y > .59 or obs.water_ratio > .77:
+            if not coast_fitted:
+                # 检测框内只见纯水、未拟合出真实岸线（y 为 0.68/0.81 兜底值，常见于草岸/高台边）
+                # 严禁按 S 倒退导致丢海进入 STEP_LAND ↔ 360°寻海死循环，改为沿岸侧移寻找真实岸线。
+                return "COAST_SLIDE", dx, True, None
+            if now - self._step_land_last_at > 4.0:
+                self._step_land_streak = 0
+            if self._step_land_streak >= 2:
+                # 连续 2 次后退仍离水过近（陡岸/岸沿视角）时改用侧移脱出，避免原地反复退进陆地。
+                self._step_land_streak = 0
+                self._back_allowed = now + 2.2
+                return "COAST_SLIDE", dx, True, None
             if now < self._back_allowed:
                 return "CHECK_SEA", dx, False, None
             self._back_allowed = now + .75
+            self._step_land_streak += 1
+            self._step_land_last_at = now
             return "STEP_LAND", dx, False, self.cfg.move_back_key
         if self._returning:
             return "RETURN_SEA", dx, False, self.cfg.move_forward_key
@@ -676,12 +698,25 @@ class CoastlineVisualNavigator:
             inp.move_relative(dx, 0)
             if not self.context.wait_interruptible(.16):
                 return False
+        return False
+
+    @staticmethod
+    def _has_real_coast(obs: Any) -> bool:
+        """判定是否看见带有真实岸线边缘的海面（排除草岸/高台仅见纯水面、y 落回 0.68/0.81 兜底值且斜率为 0 的假成功）。"""
+        if obs is None or not obs.has_water or obs.water_ratio < .10:
+            return False
+        if not getattr(obs, "coast_fitted", True):
+            return False
+        if abs(obs.coast_slope_deg) < .05 and obs.coast_y_center_norm >= .64:
+            return False
         return True
 
     def _auto_recover_sea(self, obs: Any, frame: Frame | None) -> bool:
         """全自动对海恢复（彻底取代人工 WAIT_SEA 死等）：
-        1. 海面仍在视野内但因陡弯/折返/震荡未对准 -> 移位离开窄角 + 阻尼对海，立即可续巡。
-        2. 海面完全丢失 -> 先朝反方向执行闭环 360° 巡扫；若被树/礁石/坡地遮挡则短步移出遮挡再扫。
+        1. 海面仍在视野内但因陡弯/折返/震荡未对准 -> 移位离开窄角 + 阻尼对海，立即可续巡；
+           连续多轮未脱出时保持同一开阔方向拉长侧移，不再每轮左右来回切换原地打转。
+        2. 海面完全丢失 -> 先朝反方向执行闭环 360° 巡扫，要求看到真实岸线才判定成功；
+           若整圈只见无岸线纯水面则侧移寻找岸线；若被树/礁石/坡地遮挡则短步移出遮挡再扫。
         3. 若镜头无响应或连续 3 轮全向均无海面 -> 退避等待并持续复核海面与鱼影，到期后自动重试。
         """
         self._release_keys()
@@ -697,22 +732,25 @@ class CoastlineVisualNavigator:
         self.context.publish_state()
         inp = self.context.input
 
-        # 分支 1：视野内已有可辨识海面（常见于刚遇桥折返、急弯凹角或高敏转镜震荡）
+        # 分支 1：视野内已有可辨识海面（常见于刚遇桥折返、急弯凹角或 4:3 高敏转镜震荡）
         if obs is not None and obs.has_water and obs.water_ratio >= .08:
             logger.info(
-                "连续转镜 %d 步未对准(海面=%.0f%% 岸线=%.2f 斜率=%.1f)，自动执行移位对海恢复(第 %d 轮)",
+                "连续转镜 %d 步未对准(海面=%.0f%% 岸线=%.2f 斜率=%.1f 拟合=%s)，自动执行移位对海恢复(第 %d 轮)",
                 self._idle_turns, obs.water_ratio * 100, obs.coast_y_center_norm,
-                obs.coast_slope_deg, self._recover_rounds,
+                obs.coast_slope_deg, getattr(obs, "coast_fitted", True), self._recover_rounds,
             )
-            if self._recover_rounds >= 2:
+            # 仅在第 2 轮及每 3 轮换向一次，避免第 2/3/4... 轮左右来回切方向原地拉锯
+            if self._recover_rounds >= 2 and (self._recover_rounds - 2) % 3 == 0:
                 self.direction = "ccw" if self.direction == "clockwise" else "clockwise"
-                logger.info("自动对海恢复第 %d 轮：切换沿开阔侧 %s 脱出窄角", self._recover_rounds, self.direction)
+                logger.info("自动对海恢复第 %d 轮：切换沿开阔侧 %s 持续脱出窄角", self._recover_rounds, self.direction)
             side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
-            # 离岸过近或海面贴脚时轻退斜移，避免顶墙原地打转；否则直接沿岸横向拉开视角
-            need_back = obs.coast_y_center_norm >= .45 or obs.water_ratio >= .48
+            # 未拟合出真实岸线时绝不按 S 后退，避免高台/草岸退离海面引发死循环
+            coast_fitted = getattr(obs, "coast_fitted", True)
+            need_back = coast_fitted and (obs.coast_y_center_norm >= .45 or obs.water_ratio >= .48)
+            hold_sec = min(1.15, (.56 if need_back else .52) + .22 * max(0, self._recover_rounds - 1))
             keys = [side, self.cfg.move_back_key] if need_back else [side]
             self.context.character_facing = "unknown"
-            if not self._hold_keys(keys, .56 if need_back else .52, with_sprint=False,
+            if not self._hold_keys(keys, hold_sec, with_sprint=False,
                                    jump_after=None if need_back else .12):
                 return False
             if need_back:
@@ -726,7 +764,7 @@ class CoastlineVisualNavigator:
             if aligned:
                 logger.info("自动移位对海恢复成功，继续沿岸巡逻")
                 return True
-            # 若移位后海面反而移出视野，直接衔接分支 2 巡扫找回
+            # 若移位后海面仍在视野但尚未居中，保留 _recover_rounds 累计，下轮将继续拉长同向侧移
             probe = self.context.grab_frame()
             if probe is None:
                 return False
@@ -735,7 +773,7 @@ class CoastlineVisualNavigator:
             if obs.has_water and obs.water_ratio >= .08:
                 return True
 
-        # 分支 2：海面不可见 -> 优先向先前失败的反方向做闭环 360° 巡扫
+        # 分支 2：海面不可见 -> 优先向先前失败的反方向做闭环 360° 巡扫（要求锁定真实岸线）
         logger.info("海面暂失，自动启动 360° 巡扫找海(第 %d 轮)", self._recover_rounds)
         sweep_dir = -self._last_sea_side if (self._recover_rounds % 2 == 1) else self._last_sea_side
         if sweep_dir == 0:
@@ -744,7 +782,8 @@ class CoastlineVisualNavigator:
         origin_sig = self._scene_signature(frame.image) if frame is not None else None
         left_origin = False
         camera_stalled = False
-        found_sea = False
+        found_real_coast = False
+        saw_open_water = False
         confirm_hits = 0
 
         for step_i in range(16):
@@ -759,25 +798,28 @@ class CoastlineVisualNavigator:
             if self.context.is_live and classify_hud(probe) != Hud.READY:
                 return False
             cur_obs = self.context.fish_detector.extract_coastline(probe)
-            if cur_obs.has_water and cur_obs.water_ratio >= .10:
+            if self._has_real_coast(cur_obs):
                 confirm_hits += 1
-                # 停步复核一帧避免天空/树叶瞬闪误判
+                # 停步复核一帧避免天空/树叶瞬闪误判，且复核帧同样必须见到真实岸线
                 if confirm_hits == 1:
                     if not self.context.wait_interruptible(.09):
                         return False
                     reprobe = self.context.grab_frame()
                     if reprobe is not None:
                         re_obs = self.context.fish_detector.extract_coastline(reprobe)
-                        if re_obs.has_water and re_obs.water_ratio >= .09:
-                            found_sea = True
+                        if self._has_real_coast(re_obs):
+                            found_real_coast = True
                             self._last_sea_side = sweep_dir
                             break
                 else:
-                    found_sea = True
+                    found_real_coast = True
                     self._last_sea_side = sweep_dir
                     break
             else:
                 confirm_hits = 0
+                if cur_obs.has_water and cur_obs.water_ratio >= .10:
+                    saw_open_water = True
+                    self._last_sea_side = sweep_dir
 
             cur_sig = self._scene_signature(probe.image)
             if origin_sig is None:
@@ -792,10 +834,19 @@ class CoastlineVisualNavigator:
                 if left_origin and step_i >= 10 and sim > .92:
                     break
 
-        if found_sea:
+        if found_real_coast:
             self._center_sea_damped(max_steps=5)
             self.reset_sea_search()
-            logger.info("360° 自动寻海成功，已重新对准海面")
+            logger.info("360° 自动寻海成功，已重新对准真实岸线")
+            return True
+
+        if saw_open_water and not camera_stalled:
+            side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+            logger.info("360° 巡扫仅见无岸线纯水面，自动侧移 %s 脱离草岸/高台寻找真实岸线", side)
+            self.context.character_facing = "unknown"
+            if not self._hold_keys([side], .85, with_sprint=False, jump_after=.14):
+                return False
+            self.reset_sea_search()
             return True
 
         # 若镜头转动正常但 360° 均未见海（如刚才 S 退入树林/礁石后方），短步移出遮挡后继续自动寻海

@@ -12,7 +12,7 @@ from petit_fish.core.config import load_config
 from petit_fish.core.types import Frame, RecognitionResult
 from petit_fish.fishing.actions import LowStaminaRecognizer
 from petit_fish.fishing.daily_reward import DailyReward, reward_footer
-from petit_fish.fishing.food import eat_food, stamina_message, tool_notice
+from petit_fish.fishing.food import eat_food, food_drawer_open, stamina_message, tool_notice
 from petit_fish.platform.input_ctrl import MockInputController
 from petit_fish.vision.fishing_hud import empty_meter, stamina_warning
 
@@ -104,3 +104,26 @@ class TestFoodReward(unittest.TestCase):
         self.ctx.config.settle.auto_claim_daily = False
         self.assertFalse(DailyReward().handle(self.ctx,popup()))
         self.assertFalse(self.ctx.input.events)
+
+    def test_eat_food_never_presses_esc_without_food_drawer_and_closes_real_drawer(self):
+        # 1) 进食动画较长或 HUD 短时隐藏（非食物选择栏）：绝不可盲按 Esc 导致主界面弹出游戏 ESC 暂停菜单
+        plain = Frame(np.full((800, 1280, 3), (94, 130, 71), np.uint8))
+        self.assertFalse(food_drawer_open(plain))
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.grab_frame.side_effect = [depleted(), plain, plain, plain, plain, plain]
+        self.assertFalse(eat_food(self.ctx))
+        keys = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertEqual(keys, ["z"])
+        self.assertNotIn("esc", keys)
+
+        # 2) 按 Z 后真正弹出右侧米白色消耗品抽屉（双帧确认）：允许按 Esc 关闭并退避 60s
+        drawer_img = np.full((800, 1280, 3), (88, 95, 115), np.uint8)
+        drawer_img[:, 880:1278] = (212, 234, 242)
+        drawer = Frame(drawer_img)
+        self.assertTrue(food_drawer_open(drawer))
+        self.ctx.input = MockInputController()
+        self.ctx.last_eat_time = self.ctx.eat_backoff_until = 0.
+        self.ctx.grab_frame.side_effect = [depleted(), drawer, drawer]
+        self.assertTrue(eat_food(self.ctx))
+        keys2 = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertEqual(keys2, ["z", "esc"])

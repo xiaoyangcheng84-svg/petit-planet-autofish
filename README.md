@@ -1,4 +1,4 @@
-# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.29
+# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.30
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)
@@ -9,10 +9,16 @@
 ## 如何开始
 
 1. 在远航星海边装备鱼竿。关闭大地图和菜单，面向海面，让画面同时看见水和岸。使用默认键鼠提示与左键钓鱼。
-2. 下载 [v0.3.29 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.29/PetitPlanetAutoFish-v0.3.29-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
+2. 下载 [v0.3.30 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.30/PetitPlanetAutoFish-v0.3.30-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
 3. 保持默认「海岸自动寻路钓鱼」，选择面海向右或向左，首次可将最大钓获数设为 1。点击「启动寻路钓鱼」。
 4. 保持游戏在前台。F9 暂停或恢复，F10 停止，F8 保存截图。切换窗口后会暂停，回到游戏按 F9 恢复。若目标鱼影因海岸空气墙或射程无法触达，程序会自动收竿重调或跳过该鱼继续巡逻，不再停机。
 5. 需要排查时查看 `logs/petit_fish_日期.log` 和 `logs/snapshots`。录像校准环境为 2560×1600，系统缩放 150%。已在 2560×1600 实机验证键盘、沿岸寻鱼、拖动抛竿和红线点按。其他分辨率和长时间环岛尚未实测。
+
+## v0.3.30 修复进食误按 Esc 弹菜单，根治草岸/高台 `STEP_LAND ↔ 360°寻海` 死循环与对海恢复拉锯
+
+- **杜绝运行一段时间后自动按 Esc 弹出主菜单**：延长进食动画后的 HUD 等待至 3.55s，并新增右侧米白色「消耗品/食物选择栏」双帧视觉识别（兼容 4:3 / 16:10 / 16:9 / 21:9）。仅在双帧确认真正弹出食物选择栏时才按 `Esc` 关闭；普通动画遮挡或非选择栏界面绝不盲按 `Esc`。
+- **根治草岸/高台 `STEP_LAND ↔ 360°寻海` 死循环**：在海岸线观测中区分真实拟合岸线（`coast_fitted=True`）与纯水面 ROI 底部兜底值（`y=0.68/0.81`），未拟合到岸线时不再误判“离水太近”而按 `S` 后退入内陆，改为沿岸侧移寻找真实岸线；限制真实 `STEP_LAND` 连续最多 2 次，第 3 次自动改用侧移脱出。
+- **强化 360° 寻海与多轮对海恢复收敛**：360° 巡扫要求看到真实岸线才判定成功，若整圈仅见无岸线纯水面则自动侧移脱离高台；修复 `_center_sea_damped` 未收敛仍报成功以及多轮 `RECOVER_SEA` 每轮左右来回切方向的拉锯问题（改为第 2 轮换向后保持同向并逐轮拉长步幅持续脱出）。
 
 ## v0.3.29 修复桥柱/浮码头识别误报与漏检，新增方向感知折返与木桥面脱困
 
