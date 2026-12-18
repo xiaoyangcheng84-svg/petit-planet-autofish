@@ -140,7 +140,7 @@ class TestDuskPatrol(unittest.TestCase):
             commands.append(self.nav.coast_controls(sequence[i%8], 1.+i*.3))
         self.assertLessEqual(sum(bool(cmd[1]) for cmd in commands), self.nav._MAX_IDLE_TURNS)
         self.assertTrue(all(not side and key is None for _, _, side, key in commands))
-        self.assertEqual(commands[-1], ("WAIT_SEA",0,False,None))
+        self.assertEqual(commands[-1], ("RECOVER_SEA",0,False,None))
         found = CoastlineObservation(True, .42, (.53,.3), .45, 0.)
         for t in (27.,27.3,27.6,27.9):
             status, _, side, _ = self.nav.coast_controls(found, t)
@@ -155,6 +155,84 @@ class TestDuskPatrol(unittest.TestCase):
         self.assertGreater(turns[0], 0)
         self.assertLessEqual(sum(map(abs, turns)), 9*48)
         self.assertFalse(any(turns[10:]))
+
+    def test_face_sea_oscillation_damps_step_size(self):
+        # 复现高灵敏度/弯岸左右来回过冲：反向转镜时步幅自动衰减，不再 ±82px 震荡耗尽 13 步
+        left_edge = CoastlineObservation(True, .22, (.28, .40), .44, -18.)
+        right_edge = CoastlineObservation(True, .22, (.78, .40), .44, 18.)
+        # 首次小步试转（38），第二次同向较大步（82），随后反向应自动阻尼缩小
+        dx1 = self.nav.coast_controls(right_edge, 1.0)[1]
+        dx2 = self.nav.coast_controls(right_edge, 1.25)[1]
+        dx3 = self.nav.coast_controls(left_edge, 1.50)[1]
+        dx4 = self.nav.coast_controls(right_edge, 1.75)[1]
+        self.assertGreater(dx1, 0)
+        self.assertGreater(dx2, abs(dx1))
+        self.assertLess(dx3, 0)
+        self.assertLess(abs(dx3), abs(dx2))
+        self.assertGreater(dx4, 0)
+        self.assertLess(abs(dx4), abs(dx3))
+
+    def test_auto_recover_sea_repositions_visible_corner_without_manual_wait(self):
+        # 复现实机 19:20:39 折返后急弯 FACE_SEA 达 13 步：自动移位 + 阻尼对海，不卡死等人工
+        corner = CoastlineObservation(True, .18, (.26, .42), .51, -24.5)
+        centered = CoastlineObservation(True, .44, (.53, .32), .44, 3.0)
+        self.nav._idle_turns = self.nav._MAX_IDLE_TURNS
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.grab_frame.return_value = Frame(np.full((300, 480, 3), 80, np.uint8))
+        self.ctx.fish_detector = MagicMock()
+        self.ctx.fish_detector.extract_coastline.return_value = centered
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            ok = self.nav._auto_recover_sea(corner, self.ctx.grab_frame.return_value)
+        self.assertTrue(ok)
+        self.assertEqual(self.nav._idle_turns, 0)
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("d", downs)
+        self.assertIn("s", downs)
+        # 恢复后立即可以正常沿岸巡逻
+        status, _, side, _ = self.nav.coast_controls(centered, 10.0)
+        self.assertEqual(status, "COAST_RUN")
+        self.assertTrue(side)
+
+    def test_auto_recover_sea_when_lost_sweeps_opposite_and_locks_ocean(self):
+        # 复现实机 18:30:18 脱困退步后丢海(海面=4%)：单向寻海失败后自动向反方向 360° 巡扫找回海面
+        lost = CoastlineObservation(False, .04, (.5, .5), .5, 0.)
+        found = CoastlineObservation(True, .38, (.54, .32), .43, 2.0)
+        self.nav._last_sea_side = 1
+        self.nav._seek_steps = self.nav._MAX_SEARCH_STEPS
+        self.ctx.wait_interruptible.return_value = True
+        rng = np.random.default_rng(42)
+        frames = [Frame(rng.integers(0, 255, (300, 480, 3), dtype=np.uint8)) for _ in range(10)]
+        self.ctx.grab_frame.side_effect = frames
+        # 前 2 步无水，第 3 步发现海面 + 复核确认 + 对海居中
+        self.ctx.fish_detector = MagicMock()
+        self.ctx.fish_detector.extract_coastline.side_effect = [lost, lost, found, found, found]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            ok = self.nav._auto_recover_sea(lost, frames[0])
+        self.assertTrue(ok)
+        self.assertEqual(self.nav._idle_turns, 0)
+        self.assertEqual(self.nav._seek_steps, 0)
+        turns = [e[2]["dx"] for e in self.ctx.input.events if e[1] == "move_relative"]
+        self.assertTrue(turns and turns[0] < 0, "首轮 360° 巡扫应优先向先前失败的反方向转动")
+
+    def test_auto_recover_sea_after_backup_steps_forward_when_occluded_360(self):
+        # 退步进树丛后 360° 全向无海：自动向前走出遮挡，不死等手动操作
+        lost = CoastlineObservation(False, .0, (.5, .5), .5, 0.)
+        self.nav._last_backed_at = 100.0
+        self.ctx.wait_interruptible.return_value = True
+        rng = np.random.default_rng(77)
+        base = rng.integers(0, 255, (300, 480, 3), dtype=np.uint8)
+        other = 255 - base
+        # 模拟转满一圈回到初始画面 (step 10 回到 base)
+        seq = [Frame(other)] * 10 + [Frame(base)] * 4
+        self.ctx.grab_frame.side_effect = seq
+        self.ctx.fish_detector = MagicMock()
+        self.ctx.fish_detector.extract_coastline.return_value = lost
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.time.perf_counter", return_value=105.0):
+            ok = self.nav._auto_recover_sea(lost, Frame(base))
+        self.assertTrue(ok)
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("w", downs, "刚刚后退导致遮挡时，全向寻海未见海应自动前移脱出遮挡")
 
 
 if __name__ == "__main__":

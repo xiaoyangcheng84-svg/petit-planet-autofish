@@ -293,9 +293,9 @@ class TestCoastGuard(unittest.TestCase):
             status, dx, side, key = self.nav.coast_controls(lost, 1.+i*.25)
             self.assertFalse(side)
             self.assertIsNone(key)
-        self.assertEqual((status, dx), ("WAIT_SEA", 0))
+        self.assertEqual((status, dx), ("RECOVER_SEA", 0))
         self.assertEqual(self.nav.coast_controls(shore(), 18.)[0], "CHECK_SEA")
-        self.assertEqual(self.nav.coast_controls(lost, 18.3)[0], "WAIT_SEA")
+        self.assertEqual(self.nav.coast_controls(lost, 18.3)[0], "RECOVER_SEA")
         self.assertEqual(self.nav.coast_controls(shore(), 19.)[0], "CHECK_SEA")
         self.assertEqual(self.nav.coast_controls(shore(), 19.2)[0], "COAST_SLIDE")
 
@@ -305,7 +305,7 @@ class TestCoastGuard(unittest.TestCase):
         for i in range(9):
             self.nav.coast_controls(shore(.5, 0.), 1.+i*.25)
             self.nav._check_sweep(start if i in (0,8) else 255-start)
-        self.assertEqual(self.nav.coast_controls(shore(.5, 0.), 4.), ("WAIT_SEA", 0, False, None))
+        self.assertEqual(self.nav.coast_controls(shore(.5, 0.), 4.), ("RECOVER_SEA", 0, False, None))
 
     def test_intermittent_return_and_check_sea_loop_triggers_stalled_progress(self):
         # 复现 23:43 草地凹湾 RETURN_SEA(0.48s) <-> CHECK_SEA(0.82s) 往复拉锯：
