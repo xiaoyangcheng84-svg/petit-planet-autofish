@@ -269,8 +269,9 @@ class CoastlineVisualNavigator:
 
     @staticmethod
     def _bridge_ahead(view: PierView) -> bool:
-        # 码头、浮筒、护栏或桥板出现即折返，无需等桥口靠近人物。
-        return bool(view.dock or view.rail_exit or view.visible)
+        # 仅当桥面、护栏、坡道或行进方向前侧的码头/桥柱出现时折返；
+        # 严格位于身后的码头 (dock=True 且 dock_ahead=False) 不再触发反向折返，避免倒回撞桥。
+        return bool((view.dock and view.dock_ahead) or view.on_deck or view.rail_exit or view.visible)
 
     def _bridge_pending(self, view: PierView, now: float, moving: bool) -> bool:
         """折返后须走满冷却期并累计无桥沿岸侧移，彻底离开桥区才解除锁定，杜绝在码头附近 5 秒内往复折返。"""
@@ -303,7 +304,12 @@ class CoastlineVisualNavigator:
         self._returning = False
         self._unstuck_level = 0
         self.reset_sea_search()
-        right = self.direction != "clockwise"
+        on_deck_escape = bool(bridge and view is not None and view.on_deck and not view.visible)
+        if on_deck_escape and view is not None and view.deck_exit:
+            # 已走上木桥面时沿木桥重心侧后退离水下桥，避免继续顶向深海边缘
+            right = view.deck_exit > 0
+        else:
+            right = self.direction != "clockwise"
         self.direction = "clockwise" if right else "ccw"
         self._last_sea_side = 1 if right else -1
         side = self.cfg.move_right_key if right else self.cfg.move_left_key
@@ -317,7 +323,16 @@ class CoastlineVisualNavigator:
             self.context.stats.unstuck_recoveries += 1
         self.context.publish_state()
         if bridge and view is not None:
-            tags = [t for t, ok in (("ramp", view.visible), ("dock", view.dock), ("rail", bool(view.rail_exit))) if ok]
+            tags = [
+                t
+                for t, ok in (
+                    ("ramp", view.visible),
+                    ("dock", view.dock and view.dock_ahead),
+                    ("deck", view.on_deck),
+                    ("rail", bool(view.rail_exit)),
+                )
+                if ok
+            ]
             logger.info("看到桥或码头(%s sand=%.0f%% grass=%.0f%%)，沿原岸折返 %s",
                         "+".join(tags) or "pier", view.sand*100, view.grass*100, side)
         else:
@@ -326,6 +341,9 @@ class CoastlineVisualNavigator:
         self._pier_cooldown = now + (12.0 if bridge else 4.0)
         self._forward_allowed = max(self._forward_allowed, now + 1.25)
         self.context.skip_fish_until = max(self.context.skip_fish_until, now + 1.25)
+        if on_deck_escape:
+            self._last_backed_at = now
+            return self._hold_keys([side, self.cfg.move_back_key], .90, with_sprint=False)
         return self._hold_keys([side], .82 if bridge else .48, with_sprint=False)
 
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。

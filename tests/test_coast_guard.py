@@ -224,15 +224,24 @@ class TestCoastGuard(unittest.TestCase):
         img = np.full((300,480,3),(150,105,6),np.uint8)
         img[185:] = (60,43,69)
         self.assertFalse(inspect_pier(img,True).dock)
-        img[42:89,30:175] = (83,115,157)
-        for right in (True,False):
-            self.assertTrue(inspect_pier(img,right).dock)
+        # 码头在右侧 (x=305..450) 时，面向右侧巡逻应识别 dock_ahead=True 并立即向左 (ccw) 折返
+        img_r = img.copy()
+        img_r[42:89,305:450] = (83,115,157)
+        vr = inspect_pier(img_r, True)
+        vl = inspect_pier(img_r, False)
+        self.assertTrue(vr.dock and vr.dock_ahead)
+        self.assertTrue(vl.dock and not vl.dock_ahead)
         self.ctx.is_live = True
         self.ctx.skip_fish_until = 0.
-        self.ctx.grab_frame.side_effect = [Frame(img),Frame(img),None]
+        self.ctx.grab_frame.side_effect = [Frame(img_r),Frame(img_r),None]
         with patch("petit_fish.navigation.coastline.classify_hud",return_value=Hud.READY):
             self.nav.patrol_step_until_fish()
         self.assertEqual(self.nav.direction, "ccw")
+        # 码头严格位于左侧身后 (x=30..175) 时，向右远离绝不可倒回撞桥；向左靠近则折返向右
+        img_l = img.copy()
+        img_l[42:89,30:175] = (83,115,157)
+        self.assertFalse(self.nav._bridge_ahead(inspect_pier(img_l, True)))
+        self.assertTrue(self.nav._bridge_ahead(inspect_pier(img_l, False)))
 
     def test_single_frame_and_interruption_never_commit_turn(self):
         self.ctx.is_live = True
@@ -468,3 +477,57 @@ class TestCoastGuard(unittest.TestCase):
         self.assertLess(dx2, 0)
         self.assertFalse(side2)
         self.assertIsNone(key2)
+
+    def test_quest_hud_and_hat_star_over_open_sea_never_trigger_false_rail(self):
+        # 复现实机 02:18:34：开阔夜海 + 左上角任务栏黄色钱袋图标 + 角色头顶黄星，绝不可误判为蓝栏杆折返
+        im = np.full((300, 480, 3), (130, 100, 8), np.uint8)
+        im[200:] = (72, 48, 76)
+        for cx, cy in ((131, 76), (118, 87), (130, 98), (252, 129)):
+            cv2.ellipse(im, (cx, cy), (5, 3), 0, 0, 360, (110, 232, 255), -1)
+        for right in (True, False):
+            v = inspect_pier(im, right)
+            self.assertEqual(v.rail_exit, 0, f"right={right} 任务栏与帽星不应误判蓝栏杆")
+            self.assertFalse(v.dock)
+            self.assertFalse(v.visible)
+
+    def test_stilt_pier_with_pillars_and_shallow_pontoons_detected(self):
+        # 1) 高架木平台 + 桥柱阴影水带 (19:20:34 / 02:19:59 实机特征)
+        stilt = np.full((300, 480, 3), (136, 97, 10), np.uint8)
+        stilt[195:] = (74, 48, 78)
+        stilt[16:64, 210:450] = (134, 106, 100)
+        for y in range(22, 62, 8):
+            cv2.line(stilt, (215, y), (445, y), (80, 62, 58), 2)
+        for x in range(230, 440, 55):
+            cv2.rectangle(stilt, (x, 12), (x + 12, 108), (110, 86, 70), -1)
+        vr = inspect_pier(stilt, True)
+        vl = inspect_pier(stilt, False)
+        self.assertTrue(vr.dock and vr.dock_ahead, "右侧高架桥柱平台在向右巡逻时必须检出并触发折返")
+        self.assertTrue(vl.dock and not vl.dock_ahead, "位于身后的高架平台不应触发反向撞桥")
+
+        # 2) 浅水 (H≈106) 浮筒码头 (02:00:36 实机特征)
+        pont = np.full((300, 480, 3), (144, 90, 34), np.uint8)
+        pont[200:] = (98, 62, 98)
+        pont[55:115, 240:460] = (111, 105, 118)
+        for x in (260, 330, 400):
+            cv2.rectangle(pont, (x, 115), (x + 42, 140), (109, 67, 35), -1)
+        vp = inspect_pier(pont, True)
+        self.assertTrue(vp.dock and vp.dock_ahead, "浅水 H=106 下方的成排蓝浮筒必须检出")
+
+    def test_on_deck_wooden_pier_escapes_without_sand(self):
+        # 复现实机 02:10:32 走上木码头后脚下无沙地 (sand=0)：必须识别 on_deck 并后退脱桥
+        im = np.full((300, 480, 3), (112, 84, 10), np.uint8)
+        poly = np.array([[20, 145], [225, 165], [195, 295], [10, 295]])
+        cv2.fillPoly(im, [poly], (78, 80, 88))
+        for k in range(10):
+            y0 = 158 + k * 14
+            cv2.line(im, (30, y0), (195, y0 + 18), (42, 40, 44), 2)
+        view = inspect_pier(im, True)
+        self.assertTrue(view.on_deck, "踩在木桥面上无沙地时必须识别 on_deck")
+        self.assertEqual(view.deck_exit, -1, "桥面位于左侧，脱桥方向应向左")
+        self.assertTrue(self.nav._bridge_ahead(view))
+        self.ctx.input = MockInputController()
+        self.ctx.skip_fish_until = 0.
+        self.assertTrue(self.nav._turn_back(bridge=True, view=view))
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("a", downs)
+        self.assertIn("s", downs)
