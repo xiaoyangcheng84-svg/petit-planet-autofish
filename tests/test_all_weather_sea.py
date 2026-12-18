@@ -104,6 +104,33 @@ class TestAllWeatherSea(unittest.TestCase):
         res_fish = self.det.detect(Frame(with_fish))
         self.assertTrue(res_fish.hit, "Dark fish shadow on pink sunset sea should be detected")
 
+    def test_twilight_sea_extends_from_weak_ripples_to_flat_violet_shore(self):
+        img = np.full((600, 960, 3), (42, 55, 174), np.uint8)
+        img[:306] = (91, 83, 92)
+        img[306:353] = (79, 124, 83)
+        y, x = np.mgrid[:170, :960]
+        waves = 6*np.sin(y*.44 + x*.022)
+        img[:170] = np.uint8(waves[:, :, None] + (95, 89, 104))
+        blank = Frame(img)
+        self.assertFalse(self.det.detect(blank).hit)
+        coast = self.det.extract_coastline(blank)
+        self.assertGreater(coast.water_ratio, .45)
+        self.assertAlmostEqual(coast.coast_y_center_norm, .51, delta=.035)
+        self.assertFalse(coast.water_mask[320-coast.roi_offset.y:].any())
+        fish = img.copy()
+        for x, y in [(365,183), (388,202), (410,185)]:
+            cv2.ellipse(fish, (x, y), (9, 5), 16, 0, 360, (58,57,44), -1)
+        res = self.det.detect(Frame(fish))
+        self.assertTrue(res.hit)
+        self.assertEqual(res.detail["best"].label, "shoal")
+        self.assertLess(abs(res.box.center[0]-388), 20)
+
+    def test_flat_violet_ground_and_single_edge_do_not_seed_sea(self):
+        img = np.full((600,960,3), (92,84,94), np.uint8)
+        img[234:] = (86,78,90)
+        img[329:] = (48,76,184)
+        self.assertFalse(self.det.extract_coastline(Frame(img)).has_water)
+
     def test_dusk_water_ripples_not_false_pier(self) -> None:
         # Warm dusk sea with bright wave ripples should not trigger wooden pier bypass
         im = np.full((300, 480, 3), (96, 124, 54), dtype=np.uint8)

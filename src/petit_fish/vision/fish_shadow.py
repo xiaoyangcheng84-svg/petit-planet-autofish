@@ -94,6 +94,28 @@ def _segment_sunset_rippled_sea(
         if px2 > px1 and py2 > py1:
             seed[py1:py2, px1:px2] = 0
 
+    # 日落近岸呈低饱和灰紫色，只有远处带粉色的波峰有明显纹理。
+    # 在大块灰紫水色内验证分散的水平波纹，再沿同色的平静水面延伸。
+    b, g, r = cv2.split(crop.astype(np.int16))
+    violet = ((b-g >= 3) & (b-g <= 22) & (r-g >= -2)
+              & (S >= 10) & (S <= 77) & (V >= 58) & (V <= 157))
+    if ui_x2 and ui_y2:
+        violet[:ui_y2, :ui_x2] = False
+    if px2 > px1 and py2 > py1:
+        violet[py1:py2, px1:px2] = False
+    dusk = None
+    if np.count_nonzero(violet) > .06*h*w:
+        soft = violet & (local_std < 8.)
+        ripples = soft & (mean_gy > 3.8) & (mean_gy > mean_gx*1.45 + 1.)
+        if (np.count_nonzero(ripples) > .019*h*w
+                and np.count_nonzero(ripples.any(axis=0)) > .30*w
+                and np.count_nonzero(ripples.any(axis=1)) > .13*h):
+            # 波峰可比周围更亮、更暖。高饱和红沙、青绿草地和白雪不参与扩展。
+            rose = warm & (S >= 20) & (S <= 93) & (V >= 72) & (V <= 215) & (local_std <= 19.)
+            dusk = (soft | rose) & (cv2.blur(soft.astype(np.float32), (53, 39)) > .14)
+            anchors = cv2.blur(ripples.astype(np.float32), (39, 23))
+            seed[soft & (anchors > .13)] = 255
+
     seed_clean = cv2.morphologyEx(seed, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
     seed_clean = cv2.morphologyEx(seed_clean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 13)))
 
@@ -112,6 +134,8 @@ def _segment_sunset_rippled_sea(
         & (local_std <= 18.5)
         & (aniso >= 1.12)
     ).astype(np.uint8) * 255
+    if dusk is not None:
+        water_cand[dusk] = 255
     water_cand = cv2.bitwise_or(water_cand, seed_clean)
     if ui_x2 > 0 and ui_y2 > 0:
         water_cand[:ui_y2, :ui_x2] = 0
@@ -214,6 +238,13 @@ def segment_smooth_water(
     if not cv2.countNonZero(core):
         return _segment_sunset_rippled_sea(crop, hsv, gray, std, full_frame_size, offset, config)
 
+    # 少量蓝色水洼有时会先通过常规检测，不能因此错过主体为灰紫色的海面。
+    if (cv2.countNonZero(core) < .18*h*w
+            and np.count_nonzero((b-g >= 3) & (b-g <= 22) & (r-g >= -2) & (sat < 78) & visible) > .10*h*w):
+        dusk, pure_dusk = _segment_sunset_rippled_sea(crop, hsv, gray, std, full_frame_size, offset, config)
+        if cv2.countNonZero(dusk) > 2*cv2.countNonZero(core):
+            return dusk, pure_dusk
+
     # 仅在已验证水面附近吸收碎浪和低照度过渡，不能把整片陆地并入水域。
     near = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 29))) > 0
     water_tone = (blue & (std <= cap+2.5)) | (teal & (std < 2.4) & (grain < .86))
@@ -271,7 +302,11 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     bh, bs, bv = np.median(below.reshape(-1,3), axis=0)
     different = (abs(np.median(th)-bh) >= 4 or abs(np.median(ts)-bs) >= 28
                  or abs(np.median(tv)-bv) >= 15)
-    if different and structure.mean() > .31 and structure[-6:].mean() > .19:
+    # 暮色下暗青鱼身与灰紫海面的色相不同，鱼身上下同为低饱和暮色水面时不能判成桥柱。
+    twilight = (candidate.label == "shoal" and bh >= 125 and np.median(th) >= 125
+                and bs < 74 and np.median(ts) < 74
+                and abs(np.median(tv)-bv) < 14 and cs < 115)
+    if different and not twilight and structure.mean() > .31 and structure[-6:].mean() > .19:
         return True
     if different and h > 1.8*w and (structure.mean() > .24 or np.mean((th < 55) & (ts > 40)) > .28):
         return True
@@ -533,6 +568,10 @@ class FishShadowDetector:
             s_lo = max(24, min(142, med_s - 45))
         dark = ((water > 0) & hue_ok & (s > s_lo)
                 & (cv2.subtract(local_v, v) >= 7) & (cv2.subtract(bg, v) >= 10))
+        if med_h >= 135 and med_s < 74:
+            # 紫色水里鱼群仍然偏青，只接受明显暗于周围的青色轮廓，不聚合暖色浪谷。
+            dark = ((water > 0) & (h >= 78) & (h <= 115) & (s >= 26) & (s < 132)
+                    & (cv2.subtract(local_v, v) >= 21) & (cv2.subtract(bg, v) >= 16))
         _, _, stats, centers = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
         valid = [j for j, (x, y, w, ht, area) in enumerate(stats) if j and 10 <= area <= 290
                  and 3 <= w <= 26 and 3 <= ht <= 38 and max(w, ht) >= min(w, ht) * 0.4]
@@ -714,6 +753,10 @@ class FishShadowDetector:
             & hue_ok
             & (S >= fish_s_lo)
         )
+        twilight = med_h >= 135 and med_s < 74
+        if twilight:
+            dark_cond |= ((H >= 78) & (H <= 115) & (S >= 26) & (S < 132)
+                          & (contrast >= 18) & (V <= abs_v_cap))
         if night_blue:
             body = _night_body(hsv, local_v)
             dark_cond |= body & (contrast >= 3) & (v_std25 < 14)
@@ -859,7 +902,7 @@ class FishShadowDetector:
         if used_small:
             candidates = [c for idx, c in enumerate(candidates) if idx not in used_small] + merged_clusters
 
-        if inner_water is not None and local_v is not None and not is_warm_rippled_sea:
+        if inner_water is not None and local_v is not None and (not is_warm_rippled_sea or twilight):
             for group in self._shoals(hsv, inner_water, offset, med_v, local_v, med_h=med_h, med_s=med_s):
                 # _shoals 已验证至少 2 条独立小鱼构成鱼群；若其中有小单鱼碎片被主检测检出，统一替换为鱼群整体中心
                 overlapping_small = [

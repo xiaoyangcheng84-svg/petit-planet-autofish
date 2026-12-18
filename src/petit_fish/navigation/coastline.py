@@ -61,6 +61,8 @@ class CoastlineVisualNavigator:
         self._recent_shore: tuple[float, float] | None = None
         self._slide_start_y = 0.
         self._back_allowed = 0.
+        self._last_water_at = -math.inf
+        self._verify_water = False
         self._seek_steps = 0
         self._water_streak = 0
         self._seek_origin = None
@@ -411,6 +413,13 @@ class CoastlineVisualNavigator:
 
     _MAX_SEARCH_STEPS = 42
 
+    def reset_sea_search(self) -> None:
+        self._seek_steps = self._water_streak = 0
+        self._seek_origin = None
+        self._left_origin = False
+        self._last_water_at = -math.inf
+        self._verify_water = False
+
     def _look_for_sea(self, obs, now: float, limit: int):
         """只在失去海面时调用。跨巡逻节点累计转镜，避免反复从头开始。"""
         self._returning = True
@@ -447,7 +456,17 @@ class CoastlineVisualNavigator:
     def _coast_plan(self, obs, now: float) -> tuple[str, int, bool, str | None]:
         limit = self.cfg.max_turn_dx_per_step
         if not obs.has_water or obs.water_ratio < .048:
+            # 浪花或曝光突变可使单帧水面消失。先松键复核，不沿旧方向盲走或转镜。
+            if not self._seek_steps and now - self._last_water_at < .36:
+                self._verify_water = True
+                return "CHECK_SEA", 0, False, None
+            self._verify_water = False
             return self._look_for_sea(obs, now, limit)
+        if self._verify_water:
+            self._verify_water = False
+            return "CHECK_SEA", 0, False, None
+        if obs.water_ratio >= .10:
+            self._last_water_at = now
 
         if self._seek_steps:
             self._water_streak += 1
@@ -457,10 +476,8 @@ class CoastlineVisualNavigator:
                 return "CHECK_SEA", 0, False, None
             # 偶尔闪过的边缘亮斑不应让搜索预算重新计数。
             if (obs.water_ratio >= .10 and abs(obs.water_center_norm[0]-.53) <= .19) or self._water_streak >= 4:
-                self._seek_steps = 0
-                self._seek_origin = None
-                self._left_origin = False
-                self._water_streak = 0
+                self.reset_sea_search()
+                self._last_water_at = now
 
         offset = obs.water_center_norm[0] - .53
         if abs(offset) > .085:

@@ -239,6 +239,19 @@ class TestCoastGuard(unittest.TestCase):
             self.assertGreater(view.bottom,.78)
             self.assertFalse(inspect_pier(frame,not right).visible)
 
+    def test_brief_water_loss_does_not_turn_and_resume_restarts_search(self):
+        lost = shore(.5, 0.)
+        self.nav.coast_controls(shore(), 10.)
+        self.assertEqual(self.nav.coast_controls(lost,10.18), ("CHECK_SEA",0,False,None))
+        self.assertEqual(self.nav.coast_controls(lost,10.55)[0], "SEEK_SEA")
+        self.nav._seek_steps = self.nav._MAX_SEARCH_STEPS
+        self.nav.reset_sea_search()
+        status, dx, side, key = self.nav.coast_controls(lost,11.)
+        self.assertEqual(status, "SEEK_SEA")
+        self.assertNotEqual(dx, 0)
+        self.assertFalse(side)
+        self.assertIsNone(key)
+
     def test_search_is_bounded_and_waits_for_confirmed_water(self):
         lost = shore(.5, 0.)
         for i in range(65):

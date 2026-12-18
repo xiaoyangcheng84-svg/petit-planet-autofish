@@ -146,6 +146,7 @@ class FishingSessionRunner:
     def toggle_pause(self) -> None:
         if self.engine.is_paused:
             logger.info("热键触发：恢复钓鱼运行")
+            self.context.coastline_navigator.reset_sea_search()
             self.engine.resume()
         else:
             logger.info("热键触发：暂停钓鱼运行")
