@@ -288,10 +288,43 @@ def segment_smooth_water(
     return closed, pure
 
 
+def _bridge_shadow(image: np.ndarray, box: PixelRect, core: np.ndarray) -> bool:
+    """回看搜索框外的阴影和桥板。只否决连在桥上的局部目标。"""
+    x, y, w, h = box.x, box.y, box.w, box.h
+    left, top = max(0, x-60), max(0, y-65)
+    i, j = y-top, x-left
+    if i < 12:
+        return False
+    patch = cv2.cvtColor(image[top:y+h+20, left:x+w+60], cv2.COLOR_BGR2HSV)
+    hue, sat, val = cv2.split(patch)
+    ch, cs, cv = np.median(core, axis=0)
+    # 夜间桥影和海面色相相近。检查暗核是否向上延伸并横向展开，
+    # 或被扫描上沿截成宽扁碎片。保留同一位置有独立色差的真鱼。
+    if 78 <= ch <= 120:
+        rows = slice(max(0, i-18), i)
+        dark = (np.abs(hue[rows].astype(np.int16)-ch) <= 6) & (val[rows] <= cv+min(8, cv*.10))
+        above = dark[:, j:j+w].mean()
+        if above > .36:
+            sides = np.hstack((dark[:, max(0, j-28):j], dark[:, j+w:j+w+28]))
+            wide = sides.size and sides.mean() > .30
+            if (wide or w >= 2.7*h) and (abs(ch-np.median(hue[i:])) <= 2.5 or h <= 8):
+                return True
+    # 白天桥板下的横向投影及桥面板缝。要求连续多行木色或灰紫板面，
+    # 避免仅因画面里有桥、金色图标或一条反光就忽略周围的鱼。
+    wood = ((hue[:i] <= 23) | (hue[:i] >= 170)) & (sat[:i] >= 48) & (val[:i] >= 81)
+    planks = np.count_nonzero(wood.mean(axis=1) > .60) >= 12
+    if planks and w >= 1.5*h and 78 <= ch <= 100 and cs < 188:
+        return True
+    if cs < 95 and (ch > 122 or ch < 25):
+        deck = (sat < 92) & ((hue > 118) | (hue < 23))
+        # 横向波纹本身也能呈暖色，桥面还需有横跨多行的板缝或立柱边缘。
+        edges = np.abs(np.diff(val[:i].astype(np.int16), axis=1)) > 9
+        return bool((planks or deck.mean() > .53) and edges.mean() > .045)
+    return False
+
+
 def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> bool:
     """使用完整工作帧检查候选上方是否连接码头，以及暗部是否属于成片水草。"""
-    if candidate.is_gold:
-        return False
     box = candidate.box
     x, y, w, h = box.x, box.y, box.w, box.h
     x0, y0 = max(0, x-10), max(0, y-22)
@@ -300,6 +333,10 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     hue, sat, val = cv2.split(patch)
     body = patch[i:i+h, j:j+w]
     core = body[body[:,:,2] <= np.percentile(body[:,:,2], 18)]
+    if _bridge_shadow(image, box, core):
+        return True
+    if candidate.is_gold:
+        return False
     ch, cs, _ = np.median(core, axis=0)
     ring = np.ones(hue.shape, bool)
     ring[i:i+h, j:j+w] = False
@@ -1039,10 +1076,12 @@ class FishShadowDetector:
                 and water_mask is not None and cv2.countNonZero(water_mask) > .05*water_mask.size):
             side = side_shadow(work_frame.image, water_mask, obs_cached.roi_offset)
             if side is not None:
-                extra = FishShadowCandidate(_scale_rect(side), .74, False, side.area / water_mask.size,
-                                            "fish_shadow")
-                candidates.append(extra)
-                filtered.append(extra)
+                candidate = FishShadowCandidate(side, .74, False, side.area / water_mask.size,
+                                                "fish_shadow")
+                if not _attached_to_scenery(work_frame.image, candidate):
+                    extra = replace(candidate, box=_scale_rect(side))
+                    candidates.append(extra)
+                    filtered.append(extra)
         roi_cx, roi_cy = offset.center
         diag = max(1.0, float(np.hypot(offset.w, offset.h)))
 

@@ -132,6 +132,33 @@ class TestLive(unittest.TestCase):
         hsv[84:108,430:450] = (103,220,82)
         self.assertFalse(_attached_to_scenery(cv2.cvtColor(hsv,cv2.COLOR_HSV2BGR),c))
 
+    def test_bridge_shadow_crosses_scan_boundary_but_fish_remains_isolated(self):
+        from petit_fish.core.types import FishShadowCandidate, PixelRect
+        from petit_fish.vision.fish_shadow import _attached_to_scenery
+        sea = np.full((600, 960, 3), (98, 224, 112), np.uint8)
+        sea[38:87, 415:522] = (99, 216, 87)
+        sea[84:98, 442:503] = (98, 205, 81)
+        sea[84:102, 655:699] = (101, 222, 102)
+        sea[68:84, 660:694] = (101, 224, 106)
+        im = cv2.cvtColor(sea, cv2.COLOR_HSV2BGR)
+        for label in ("fish_shadow", "shoal", "gold_fish"):
+            shadow = FishShadowCandidate(PixelRect(442,84,61,14), .83, label == "gold_fish", .0012, label)
+            self.assertTrue(_attached_to_scenery(im, shadow))
+        fish = FishShadowCandidate(PixelRect(655,84,44,18), .82, False, .001, "fish_shadow")
+        self.assertFalse(_attached_to_scenery(im, fish))
+
+    def test_daytime_pier_reflection_rejected_locally(self):
+        from petit_fish.core.types import FishShadowCandidate, PixelRect
+        from petit_fish.vision.fish_shadow import _attached_to_scenery
+        sea = np.full((600, 960, 3), (94, 192, 175), np.uint8)
+        sea[140:182, 490:680] = (14, 150, 185)
+        sea[197:211, 550:575] = (89, 152, 134)
+        sea[197:211, 730:755] = (89, 152, 134)
+        im = cv2.cvtColor(sea, cv2.COLOR_HSV2BGR)
+        for x, blocked in ((550, True), (730, False)):
+            target = FishShadowCandidate(PixelRect(x,197,25,14), .75, False, .001, "fish_shadow")
+            self.assertEqual(_attached_to_scenery(im, target), blocked)
+
     def test_bright_horizon_does_not_mask_red_line(self):
         img = water()
         img[:272] = (250, 240, 227)
