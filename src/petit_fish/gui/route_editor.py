@@ -79,7 +79,7 @@ class RouteEditorWindow(tk.Toplevel):
         top = tk.Frame(self, bg="#1b2230", padx=10, pady=8)
         top.pack(fill="x")
 
-        tk.Label(top, text="已有路线:", bg="#1b2230", fg="#c6d5eb").pack(side="left")
+        tk.Label(top, text="已有路线", bg="#1b2230", fg="#c6d5eb").pack(side="left")
         routes = list_routes(self._project_root) or [self.config_obj.navigation.route_path]
         self._combo_routes = ttk.Combobox(top, textvariable=self.var_route_file, values=routes, state="readonly", width=34)
         self._combo_routes.pack(side="left", padx=6)
@@ -89,7 +89,7 @@ class RouteEditorWindow(tk.Toplevel):
         tk.Button(top, text="撤销末点", command=self._pop_point, bg="#2a3548", fg="white", relief="flat", padx=10).pack(side="left", padx=4)
         tk.Button(top, text="清空路点", command=self._clear_points, bg="#4a2b34", fg="white", relief="flat", padx=10).pack(side="left", padx=4)
 
-        tk.Button(top, text="保存路线 JSON", command=self._save_route, bg="#199e63", fg="white", relief="flat", padx=14).pack(side="right", padx=4)
+        tk.Button(top, text="保存路线", command=self._save_route, bg="#199e63", fg="white", relief="flat", padx=14).pack(side="right", padx=4)
 
         body = tk.Frame(self, bg="#141820")
         body.pack(fill="both", expand=True, padx=10, pady=8)
@@ -112,17 +112,17 @@ class RouteEditorWindow(tk.Toplevel):
         tk.Label(right, text="路线属性", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
         r1 = tk.Frame(right, bg="#1b2230")
         r1.pack(fill="x", pady=4)
-        tk.Label(r1, text="路线名:", bg="#1b2230", fg="#c8d4e8").pack(side="left")
+        tk.Label(r1, text="路线名", bg="#1b2230", fg="#c8d4e8").pack(side="left")
         tk.Entry(r1, textvariable=self.var_route_name, bg="#0f141d", fg="white", insertbackground="white").pack(side="right", fill="x", expand=True, padx=(8, 0))
 
         r2 = tk.Frame(right, bg="#1b2230")
         r2.pack(fill="x", pady=3)
-        tk.Label(r2, text="每钓点钓几条换点:", bg="#1b2230", fg="#c8d4e8").pack(side="left")
+        tk.Label(r2, text="每个钓点钓几条", bg="#1b2230", fg="#c8d4e8").pack(side="left")
         tk.Spinbox(r2, from_=1, to=20, textvariable=self.var_spot_catches, width=6, bg="#0f141d", fg="white").pack(side="right")
 
         tk.Checkbutton(
             right,
-            text="路线循环巡航 (loop)",
+            text="到达终点后从头再走",
             variable=self.var_loop,
             bg="#1b2230",
             fg="#e6eefc",
@@ -131,7 +131,7 @@ class RouteEditorWindow(tk.Toplevel):
         ).pack(anchor="w", pady=2)
 
         ttk.Separator(right).pack(fill="x", pady=8)
-        tk.Label(right, text="实机小地图自动录点 (BGI 风格)", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
+        tk.Label(right, text="跟随小地图自动记录路线", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
         rec_row = tk.Frame(right, bg="#1b2230")
         rec_row.pack(fill="x", pady=4)
         self._btn_rec = tk.Button(rec_row, text="开始实时录点", command=self._toggle_record, bg="#2c6bed", fg="white", relief="flat", pady=5)
@@ -328,7 +328,7 @@ class RouteEditorWindow(tk.Toplevel):
             self._btn_mark.configure(state="disabled")
             self._refresh_list()
             self._redraw()
-            self.var_status.set(f"录点已结束，共记录 {len(self._points)} 个路径点，请点击「保存路线 JSON」。")
+            self.var_status.set(f"录点已结束，共记录 {len(self._points)} 个路径点，请点击「保存路线」。")
             return
 
         wm = WindowManager(self.config_obj.window)
@@ -347,7 +347,7 @@ class RouteEditorWindow(tk.Toplevel):
         self._recorder.start(clear_existing=True)
         self._btn_rec.configure(text="停止录点", bg="#cc3b4c")
         self._btn_mark.configure(state="normal")
-        self.var_status.set("正在后台实时监测小地图位姿自动录点... 跑到水边时可点击「标记当前为钓点」。")
+        self.var_status.set("正在按小地图位置记录路线。 跑到水边时可点击「标记当前为钓点」。")
 
     def _sync_recorded_point(self, wp: Waypoint) -> None:
         self._points.append(wp)

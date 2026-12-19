@@ -9,6 +9,7 @@ import win32con
 import win32gui
 
 from petit_fish.core.types import OverlayBox, PixelRect
+from .labels import overlay_text
 
 
 class TransparentOverlayWindow:
@@ -92,15 +93,15 @@ class TransparentOverlayWindow:
                 c.create_text(
                     rect.x + 4,
                     max(10, rect.y - 10),
-                    text=item.label,
+                    text=overlay_text(item.label),
                     fill=hex_col,
                     anchor="w",
-                    font=("Consolas", 10, "bold"),
+                    font=("Microsoft YaHei UI", 10, "bold"),
                 )
 
         if status_text:
             c.create_rectangle(10, 10, 420, 38, fill="#141820", outline="#48c4ff")
-            c.create_text(20, 24, text=status_text, fill="#eef6ff", anchor="w", font=("Consolas", 10, "bold"))
+            c.create_text(20, 24, text=status_text, fill="#eef6ff", anchor="w", font=("Microsoft YaHei UI", 10, "bold"))
 
     def destroy(self) -> None:
         self._visible = False

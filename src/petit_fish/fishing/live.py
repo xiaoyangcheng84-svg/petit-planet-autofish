@@ -477,7 +477,7 @@ def reel(ctx: FishingContext) -> bool:
             if hud == Hud.REEL:
                 had_reel = True
                 off_since = None
-                reading = tracker.read(frame)
+                reading = tracker.read(frame, reel_confirmed=True)
                 sample = reading.sample
                 now = time.perf_counter()
                 decision = ctx.tension_controller.step_live(sample, now)

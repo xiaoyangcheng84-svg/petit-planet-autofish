@@ -75,6 +75,21 @@ def _resized_rod(frame: Frame) -> Hud:
     return Hud.UNKNOWN
 
 
+_ANGLES = np.arange(24) * (np.pi / 12)
+_RING_X = np.rint(np.cos(_ANGLES) * 19).astype(int)
+_RING_Y = np.rint(np.sin(_ANGLES) * 19).astype(int)
+
+
+def _reel_ring(keys: np.ndarray) -> bool:
+    """卷轮转动后手柄会移出固定采样框。复核白色外环与空心轮毂。"""
+    for x, y in ((121, 36), (126, 41)):
+        if np.count_nonzero(keys[y+_RING_Y, x+_RING_X]) < 18:
+            continue
+        if np.count_nonzero(keys[y-9:y+9, x-9:x+9]) < 190:
+            return True
+    return False
+
+
 def classify_hud(frame: Frame) -> Hud:
     # 持竿待机时鱼竿在冲刺图标左侧，抛竿后移到最右侧。拉扯时变成白色卷轮。
     keys = _light(_corner(frame, -184, 708, 178, 79))
@@ -84,7 +99,8 @@ def classify_hud(frame: Frame) -> Hud:
         return Hud.READY if x < 58 else Hud.CAST
     # 卷轮中心有缺口，手柄角度与背景颜色随动画变化；排除右侧打开全白菜单抽屉（如背包/食物栏）的误判。
     disk = keys[20:67, 103:150]
-    if (cv2.countNonZero(disk) >= 1060
+    white = cv2.countNonZero(disk)
+    if ((white >= 1060 or (white >= 890 and _reel_ring(keys)))
             and cv2.countNonZero(keys[68:, 112:141]) >= 28
             and cv2.countNonZero(keys[:, :85]) < int(79 * 85 * 0.35)):
         return Hud.REEL

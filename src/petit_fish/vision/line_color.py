@@ -116,6 +116,59 @@ def _vote_line(pixels: np.ndarray, background: np.ndarray, x: np.ndarray) -> str
     return "yellow" if votes.count("yellow") > votes.count("white") else "white"
 
 
+def _short_line(frame: Frame) -> tuple[str, PixelRect, int] | None:
+    """卷轮已确认时补查靠近角色的短斜线。用线心相对水面的增色抵消画面偏蓝。"""
+    h, w = frame.height, frame.width
+    span = min(w, round(1.78*h))
+    left = (w-span)//2
+    width = round(span*324/h)
+    im = cv2.resize(frame.image[:, left:left+span], (width, 324), interpolation=cv2.INTER_AREA)
+    # 排除任务栏和两侧按钮。保留两种站位的竿尖以及靠近玩家的鱼。
+    top, margin, gap = 52, round(.18*width), 3
+    band = im[top:237, margin:width-margin].astype(np.int16)
+    core, up, down = band[gap:-gap], band[:-2*gap], band[2*gap:]
+    contrast = core[:,:,2] - np.maximum(up[:,:,2], down[:,:,2])
+    ridges = ((contrast >= 15) & (core[:,:,2] >= 67)).astype(np.uint8)
+    lines = cv2.HoughLinesP(ridges, 1, np.pi/360, 16, minLineLength=34, maxLineGap=10)
+    if lines is None:
+        return None
+    best = None
+    score = 0.
+    for x, y, u, v in lines.reshape(-1,4)[:24]:
+        length = float(np.hypot(u-x, v-y))
+        if (u-x < 34 or abs(v-y) > 1.6*(u-x) or length < 46
+                or max(y,v)+top+gap < 130 or length < score):
+            continue
+        cols = np.arange(x, u+1)
+        axis = np.rint(y+(cols-x)*(v-y)/(u-x)).astype(int)
+        rows = (axis+np.arange(-1,2)[:,None]).clip(0, len(contrast)-1)
+        rows = rows[contrast[rows,cols].argmax(axis=0), np.arange(len(cols))]
+        ok = ridges[rows,cols] > 0
+        # 需有覆盖整段的细线。零散的水草、浪尖和人物衣服不能凑出一根线。
+        if ok.mean() < .55 or min(part.mean() for part in np.array_split(ok, 4)) < .28:
+            continue
+        rows, cols = rows[ok], cols[ok]
+        pixel = core[rows,cols]
+        delta = pixel - (up[rows,cols]+down[rows,cols])*.5
+        db, dg, dr = np.median(delta, axis=0)
+        b, g, r = np.median(pixel, axis=0)
+        if dr < 32:
+            continue
+        if (r > g+23 or (dg < .43*dr and db < .53*dr and g < 207)):
+            color = "red"
+        elif g >= 168 and dg >= .53*dr and r <= g+14:
+            color = "yellow" if g-b >= 12 else "white"
+        else:
+            continue
+        strength = length*ok.mean()
+        if strength > score:
+            score = strength
+            rect = PixelRect(left+round((x+margin)*span/width), round((min(y,v)+top+gap)*h/324),
+                             round((u-x+1)*span/width), max(3, round((abs(v-y)+1)*h/324)))
+            best = color, rect, len(cols)
+    return best
+
+
 class LineTracker:
     """每次提竿新建。红线立即响应，离开红线需连续确认，禁止跨鱼沿用状态。"""
 
@@ -124,7 +177,7 @@ class LineTracker:
         self._danger = False
         self._clear_since: float | None = None
 
-    def read(self, frame: Frame) -> LineReading:
+    def read(self, frame: Frame, *, reel_confirmed: bool = False) -> LineReading:
         now = frame.timestamp
         if self.track is not None and not 0 <= now-self.track.time <= .38:
             self.track = None
@@ -148,18 +201,23 @@ class LineTracker:
             retry = _find_axis(weak, h, max(3, round(.005*h)), self.track)
             if retry is not None and len(retry[0]) >= 175:
                 match = retry
-        if match is None:
-            self._clear_since = None
-            return _unknown()
-        x, y, center, rise = match
-        xx, yy = xs[x], y + gap + top
-        pixels = frame.image[yy, xx].astype(np.float32)
-        bg = (frame.image[yy-gap, xx].astype(np.float32) + frame.image[yy+gap, xx])*.5
-        color = _vote_line(pixels, bg, x)
+        color = "unknown"
+        if match is not None:
+            x, y, center, rise = match
+            xx, yy = xs[x], y + gap + top
+            pixels = frame.image[yy, xx].astype(np.float32)
+            bg = (frame.image[yy-gap, xx].astype(np.float32) + frame.image[yy+gap, xx])*.5
+            color = _vote_line(pixels, bg, x)
         if color == "unknown":
-            self._clear_since = None
-            return _unknown()
-        self.track = _Track(center, rise, now)
+            fallback = _short_line(frame) if reel_confirmed else None
+            if fallback is None:
+                self._clear_since = None
+                return _unknown()
+            color, box, count = fallback
+        else:
+            self.track = _Track(center, rise, now)
+            box = PixelRect(int(xx.min()), int(yy.min()), int(np.ptp(xx))+1, max(3, int(np.ptp(yy))+1))
+            count = int(x.size)
         if color == "red":
             self._danger = True
             self._clear_since = None
@@ -173,10 +231,9 @@ class LineTracker:
             else:
                 self._danger = False
                 self._clear_since = None
-        box = PixelRect(int(xx.min()), int(yy.min()), int(np.ptp(xx))+1, max(3, int(np.ptp(yy))+1))
         zone, value = {"red": (TensionZone.DANGER, 1.), "yellow": (TensionZone.WARNING, .39),
                        "white": (TensionZone.SAFE, 0.)}[color]
-        sample = TensionSample(value, value, value, 0., zone, int(x.size) if color == "red" else 0, box)
+        sample = TensionSample(value, value, value, 0., zone, count if color == "red" else 0, box)
         return LineReading(color, sample, [OverlayBox(box, f"LINE {color}", (30, 155, 255))])
 
 

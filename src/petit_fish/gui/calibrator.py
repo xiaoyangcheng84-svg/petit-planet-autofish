@@ -29,23 +29,23 @@ from petit_fish.core.types import NormalizedROI, PixelRect
 from petit_fish.vision.roi import imread_unicode, imwrite_unicode
 
 ROI_FIELDS: list[tuple[str, str, str, str]] = [
-    ("fish_shadow.roi", "水域鱼影检测 ROI", "#3dd982", "覆盖主要可见水面"),
-    ("cast.power_bar_roi", "抛竿力度条 ROI", "#52b8ff", "覆盖蓄力力度条与绿区"),
-    ("bite.roi", "咬钩监测默认 ROI", "#ffc43d", "浮漂可能落水的范围"),
-    ("bite.indicator_roi", "咬钩感叹号提示 ROI", "#ff9b3d", "弹出咬钩提示的位置"),
-    ("tension.roi", "红线张力监测 ROI", "#ff4f5e", "覆盖鱼线/张力告警条"),
-    ("settle.popup_roi", "渔获结算弹窗 ROI", "#c28bff", "覆盖图鉴/获得卡片区域"),
-    ("navigation.minimap_roi", "自动寻路小地图 ROI", "#47f0d2", "覆盖右上角小地图（若有）"),
-    ("navigation.beacon_roi", "3D 导航信标 ROI", "#8fb8ff", "覆盖视野内导航信标光柱区域"),
+    ("fish_shadow.roi", "水域鱼影检测区域", "#3dd982", "覆盖主要可见水面"),
+    ("cast.power_bar_roi", "抛竿力度条区域", "#52b8ff", "覆盖蓄力力度条与绿区"),
+    ("bite.roi", "咬钩监测默认区域", "#ffc43d", "浮漂可能落水的范围"),
+    ("bite.indicator_roi", "咬钩感叹号提示区域", "#ff9b3d", "弹出咬钩提示的位置"),
+    ("tension.roi", "红线张力监测区域", "#ff4f5e", "覆盖鱼线/张力告警条"),
+    ("settle.popup_roi", "渔获结算弹窗区域", "#c28bff", "覆盖图鉴/获得卡片区域"),
+    ("navigation.minimap_roi", "自动寻路小地图区域", "#47f0d2", "覆盖右上角小地图（若有）"),
+    ("navigation.beacon_roi", "3D 导航信标区域", "#8fb8ff", "覆盖视野内导航信标光柱区域"),
 ]
 
 HSV_TARGETS: list[tuple[str, str]] = [
-    ("fish_shadow.gold_hsv", "金边稀有鱼光晕 HSV"),
-    ("cast.green_zone_hsv", "力度条绿区 HSV"),
-    ("tension.red_hsv_low", "红线主色 HSV"),
-    ("bite.indicator_hsv", "咬钩提示色 HSV"),
-    ("navigation.arrow_tip_hsv", "小地图箭头尖端 HSV"),
-    ("navigation.beacon_hsv", "3D 导航信标光柱 HSV"),
+    ("fish_shadow.gold_hsv", "金边稀有鱼光晕颜色"),
+    ("cast.green_zone_hsv", "力度条绿区颜色"),
+    ("tension.red_hsv_low", "红线颜色"),
+    ("bite.indicator_hsv", "咬钩提示颜色"),
+    ("navigation.arrow_tip_hsv", "小地图箭头尖端颜色"),
+    ("navigation.beacon_hsv", "3D 导航信标光柱颜色"),
 ]
 
 
@@ -61,7 +61,7 @@ class InteractiveCalibratorWindow(tk.Toplevel):
         project_root: Path | None = None,
     ) -> None:
         super().__init__(master)
-        self.title("星布谷地自动钓鱼 — 交互式 ROI / HSV / 模板校准器")
+        self.title("星布谷地自动钓鱼 — 校准识别区域、颜色和模板")
         self.geometry("1220x780")
         self.configure(bg="#141820")
         icon_path = resolve_project_path("assets/app_icon.ico", project_root or get_project_root())
@@ -86,7 +86,7 @@ class InteractiveCalibratorWindow(tk.Toplevel):
         self._selected_roi_key = tk.StringVar(value=ROI_FIELDS[0][0])
         self._selected_hsv_key = tk.StringVar(value=HSV_TARGETS[0][0])
         self._profile_name = tk.StringVar(value=config.profile)
-        self._status_var = tk.StringVar(value="请先点击「抓取游戏画面」或「打开本地截图」，然后拖框校准 ROI 或吸取颜色。")
+        self._status_var = tk.StringVar(value="请先点击「抓取游戏画面」或「打开本地截图」，然后框选识别区域，或吸取颜色。")
         self._hsv_readout = tk.StringVar(value="未采样")
 
         self._pending_overlay: dict[str, Any] = {}
@@ -112,10 +112,10 @@ class InteractiveCalibratorWindow(tk.Toplevel):
         tk.Button(top, text="抓取游戏画面", command=self._on_grab_live, bg="#2c6bed", fg="white", relief="flat", padx=12).pack(side="left", padx=4)
         tk.Button(top, text="打开本地截图", command=self._on_open_image, bg="#2a3548", fg="white", relief="flat", padx=12).pack(side="left", padx=4)
 
-        tk.Label(top, text="  目标 Profile:", bg="#1b2230", fg="#c8d4e8").pack(side="left", padx=(14, 4))
+        tk.Label(top, text="  选择预设", bg="#1b2230", fg="#c8d4e8").pack(side="left", padx=(14, 4))
         tk.Entry(top, textvariable=self._profile_name, width=18, bg="#0f141d", fg="white", insertbackground="white").pack(side="left")
 
-        tk.Button(top, text="保存覆盖配置到 Profile", command=self._on_save_profile, bg="#199e63", fg="white", relief="flat", padx=14).pack(side="right", padx=4)
+        tk.Button(top, text="保存到预设", command=self._on_save_profile, bg="#199e63", fg="white", relief="flat", padx=14).pack(side="right", padx=4)
 
         body = tk.Frame(self, bg="#141820")
         body.pack(fill="both", expand=True, padx=10, pady=8)
@@ -138,9 +138,9 @@ class InteractiveCalibratorWindow(tk.Toplevel):
 
         tk.Label(right, text="1. 工具模式", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
         for val, label in [
-            ("roi", "框选 ROI 区域（推荐）"),
-            ("eyedropper", "HSV 颜色吸管（点击采样）"),
-            ("template", "框选并导出 PNG 模板图"),
+            ("roi", "框选识别区域（推荐）"),
+            ("eyedropper", "点击画面吸取颜色"),
+            ("template", "框选并导出模板图片"),
         ]:
             tk.Radiobutton(
                 right,
@@ -154,7 +154,7 @@ class InteractiveCalibratorWindow(tk.Toplevel):
             ).pack(anchor="w", pady=2)
 
         ttk.Separator(right).pack(fill="x", pady=8)
-        tk.Label(right, text="2. 选择待标定 ROI", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
+        tk.Label(right, text="2. 选择要调整的区域", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w")
         for key, title, color, tip in ROI_FIELDS:
             row = tk.Frame(right, bg="#1b2230")
             row.pack(fill="x", pady=2)
@@ -184,11 +184,11 @@ class InteractiveCalibratorWindow(tk.Toplevel):
                 activebackground="#1b2230",
             ).pack(anchor="w", pady=1)
 
-        tk.Label(right, text="最近采样 HSV 范围:", bg="#1b2230", fg="#9ab0cc").pack(anchor="w", pady=(8, 2))
+        tk.Label(right, text="最近选中的颜色范围", bg="#1b2230", fg="#9ab0cc").pack(anchor="w", pady=(8, 2))
         tk.Label(right, textvariable=self._hsv_readout, bg="#0f141d", fg="#52e59b", padx=8, pady=6, anchor="w", justify="left").pack(fill="x")
 
         ttk.Separator(right).pack(fill="x", pady=8)
-        tk.Label(right, text="当前待保存改动预览:", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 9, "bold")).pack(anchor="w")
+        tk.Label(right, text="待保存的改动", bg="#1b2230", fg="#7cc4ff", font=("Microsoft YaHei UI", 9, "bold")).pack(anchor="w")
         self._diff_text = tk.Text(right, height=9, bg="#0f141d", fg="#d6e2f5", font=("Consolas", 9), relief="flat")
         self._diff_text.pack(fill="both", expand=True, pady=(4, 0))
 
@@ -197,7 +197,7 @@ class InteractiveCalibratorWindow(tk.Toplevel):
 
     def set_image(self, bgr: np.ndarray) -> None:
         self._image_bgr = bgr.copy()
-        self._status_var.set(f"已加载画面: {bgr.shape[1]}x{bgr.shape[0]}。可拖拽标定 ROI 或使用吸管采样颜色。")
+        self._status_var.set(f"已加载画面：{bgr.shape[1]}×{bgr.shape[0]}。拖动鼠标框选区域，或点击画面吸取颜色。")
         self._redraw()
 
     def _on_grab_live(self) -> None:
@@ -305,7 +305,7 @@ class InteractiveCalibratorWindow(tk.Toplevel):
             upper = [min(179, h_v + 10), min(255, s_v + 55), min(255, v_v + 60)]
             target = self._selected_hsv_key.get()
             self._set_nested_overlay(target, {"lower": lower, "upper": upper})
-            self._hsv_readout.set(f"中心 HSV=({h_v},{s_v},{v_v})\nlower={lower}\nupper={upper}")
+            self._hsv_readout.set(f"色相、饱和度、亮度  ({h_v},{s_v},{v_v})\n下限  {lower}\n上限  {upper}")
             self._status_var.set(f"已吸取颜色并写入待保存项 {target}")
             return
 
