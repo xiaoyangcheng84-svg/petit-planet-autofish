@@ -408,6 +408,64 @@ def _night_body(hsv: np.ndarray, local_v: np.ndarray) -> np.ndarray:
             & (v >= 23) & (cv2.subtract(local_v, v) >= 5))
 
 
+def _expand_night_box(
+    box: PixelRect,
+    offset: PixelRect,
+    hsv: np.ndarray,
+    water_mask: np.ndarray,
+    local_v: np.ndarray,
+    med_h: int,
+    med_s: int,
+) -> PixelRect:
+    """从已确认的夜间暗核出发，沿相连的偏蓝低饱和鱼体色度像素补全鱼头、鱼尾和胸鳍。"""
+    gh, gw = water_mask.shape[:2]
+    x, y = box.x - offset.x, box.y - offset.y
+    w, h = box.w, box.h
+    pad_x, pad_y = 26, 26
+    x1, y1 = max(0, x - pad_x), max(0, y - pad_y)
+    x2, y2 = min(gw, x + w + pad_x), min(gh, y + h + pad_y)
+    sub_hsv = hsv[y1:y2, x1:x2]
+    sh, ss, sv = cv2.split(sub_hsv)
+    sub_wm = water_mask[y1:y2, x1:x2] > 0
+    sub_lv = local_v[y1:y2, x1:x2]
+    s_hi = max(145, med_s - 12)
+    chr_mask = (
+        sub_wm
+        & (sh >= med_h + 3)
+        & (sh <= min(124, med_h + 15))
+        & (ss >= 145)
+        & (ss <= s_hi)
+        & (sv >= 20)
+        & (sv <= cv2.add(sub_lv, 2))
+    ).astype(np.uint8)
+    seed = np.zeros_like(chr_mask)
+    sy1, sy2 = max(0, y - y1), min(chr_mask.shape[0], y + h - y1)
+    sx1, sx2 = max(0, x - x1), min(chr_mask.shape[1], x + w - x1)
+    seed[sy1:sy2, sx1:sx2] = 1
+    # 轻微闭运算跨过鱼鳍与鱼身之间 1~2px 的亮纹间隙，仅保留与种子框相连的像素
+    chr_mask = cv2.morphologyEx(chr_mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    num, labels = cv2.connectedComponents(chr_mask)
+    if num <= 1:
+        return box
+    hit_labels = np.unique(labels[(labels > 0) & (seed > 0)])
+    if hit_labels.size == 0:
+        return box
+    grown = np.isin(labels, hit_labels)
+    # 与原检测框取并集，避免只因局部色差减弱反而缩框
+    ys, xs = np.nonzero(grown)
+    nx1 = min(x, x1 + int(xs.min()))
+    ny1 = min(y, y1 + int(ys.min()))
+    nx2 = max(x + w, x1 + int(xs.max()) + 1)
+    ny2 = max(y + h, y1 + int(ys.max()) + 1)
+    nw, nh = nx2 - nx1, ny2 - ny1
+    if nw > 115 or nh > 115 or max(nw, nh) / float(max(1, min(nw, nh))) > 4.5:
+        return box
+    # 若扩出面积异常激增（说明贴到了浅水色带），放弃扩框
+    if nw * nh > max(w * h * 4.5, 4200):
+        return box
+    return PixelRect(offset.x + nx1, offset.y + ny1, nw, nh)
+
+
 def _night_shadow_supported(
     candidate: FishShadowCandidate, hsv: np.ndarray, offset: PixelRect
 ) -> bool:
@@ -894,8 +952,17 @@ class FishShadowDetector:
                 cx1, cy1 = max(0, bx - check_pad), max(0, by - check_pad)
                 cx2, cy2 = min(w, bx + bw + check_pad), min(h, by + bh + check_pad)
                 surround = cv2.countNonZero(water_mask[cy1:cy2, cx1:cx2]) / float(max(1, (cx2 - cx1) * (cy2 - cy1)))
-                if surround < 0.86:
+                # 极清澈且无浪花的深色大鱼贴近人物遮罩或浅水发光带时，放宽周围水域占比下限（仍须通过暗核与场景校验）
+                if surround < 0.72:
                     continue
+                if surround < 0.86:
+                    if local_v is None:
+                        continue
+                    _fp = (V[cy1:cy2, cx1:cx2] > cv2.add(local_v[cy1:cy2, cx1:cx2], 14)) & (gold_mask[cy1:cy2, cx1:cx2] == 0)
+                    _vals = V[by : by + bh, bx : bx + bw][dark_mask[by : by + bh, bx : bx + bw] > 0]
+                    _lv = float(local_v[by + bh // 2, bx + bw // 2])
+                    if float(np.count_nonzero(_fp)) / float(max(1, _fp.size)) >= 0.08 or _vals.size < 24 or (_lv - float(np.percentile(_vals, 15))) < 28.0:
+                        continue
                 ring_sea_mask = (water_mask[cy1:cy2, cx1:cx2] > 0) & (dark_mask[cy1:cy2, cx1:cx2] == 0)
                 if int(np.count_nonzero(ring_sea_mask)) >= 20:
                     ring_sea_med = float(np.median(V[cy1:cy2, cx1:cx2][ring_sea_mask]))
@@ -915,7 +982,7 @@ class FishShadowDetector:
             baseline = float(local_v[by + bh // 2, bx + bw // 2]) if local_v is not None else float(med_v)
             eff_base = min(baseline, ring_sea_med) if ring_sea_med is not None else baseline
             eff_core_delta = max(11.0, min(float(self.config.core_dark_delta), eff_base * (float(self.config.core_dark_delta) / 135.0)))
-            if (night_blue or dim) and foam_ratio < .06 and v_std25[by+bh//2, bx+bw//2] < 6:
+            if (night_blue or dim) and foam_ratio < .06 and v_std25[by+bh//2, bx+bw//2] < 10:
                 # 大鱼占了测光窗口的一部分，均值会被鱼身拉低。仅当外环平稳且
                 # 两个亮度估计接近时，采用不包含鱼身的外环中位数。
                 if ring_sea_med is not None and 0 < ring_sea_med-baseline <= 4:
@@ -1019,14 +1086,17 @@ class FishShadowDetector:
             candidates = [c for c in candidates if _night_shadow_supported(c, hsv, offset)]
             # 波纹有时将一条大鱼分成“头”和“尾”，避免跟踪器一直等待第二条鱼。
             for j, cand in enumerate(candidates):
-                if cand.label != "shoal":
-                    continue
-                x, y = cand.box.x-offset.x, cand.box.y-offset.y
-                patch = body[y:y+cand.box.h, x:x+cand.box.w].astype(np.uint8)
-                joined = cv2.morphologyEx(patch, cv2.MORPH_CLOSE, np.ones((4,4), np.uint8))
-                areas = cv2.connectedComponentsWithStats(joined)[2][1:, cv2.CC_STAT_AREA]
-                if areas.size and areas.max() >= 110 and areas.max() >= .83*areas.sum():
-                    candidates[j] = replace(cand, label="fish_shadow")
+                if cand.label == "shoal":
+                    x, y = cand.box.x-offset.x, cand.box.y-offset.y
+                    patch = body[y:y+cand.box.h, x:x+cand.box.w].astype(np.uint8)
+                    joined = cv2.morphologyEx(patch, cv2.MORPH_CLOSE, np.ones((4,4), np.uint8))
+                    areas = cv2.connectedComponentsWithStats(joined)[2][1:, cv2.CC_STAT_AREA]
+                    if areas.size and areas.max() >= 110 and areas.max() >= .83*areas.sum():
+                        candidates[j] = replace(cand, label="fish_shadow")
+                if candidates[j].label == "fish_shadow" and not candidates[j].is_gold and water_mask is not None and local_v is not None:
+                    grown = _expand_night_box(candidates[j].box, offset, hsv, water_mask, local_v, med_h, med_s)
+                    if grown != candidates[j].box:
+                        candidates[j] = replace(candidates[j], box=grown)
         return candidates, water_mask
 
     def detect(self, frame: Frame, *, max_y_ratio: float = 1., patrol_sides: bool = False) -> RecognitionResult:

@@ -67,9 +67,27 @@ def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point |
         smooth = cv2.blur(np.where(sea, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
         core = sea & (v <= med - drop) & (cv2.subtract(smooth, v) >= max(4, drop - 2))
         if med < 162 and np.median(s[sea]) >= 228:
-            # 夜间已锁定鱼影进入拖竿近景后，允许鱼尾在低对比度下继续参与跟踪。
+            # 夜间已锁定鱼影进入拖竿近景后，先保留暗核种子，再沿相连的偏蓝低饱和鱼体补全鱼头与鱼尾。
+            med_h = int(np.median(h[sea]))
+            med_s = int(np.median(s[sea]))
             core |= sea & (h >= 99) & (h <= 113) & (s >= 154) & (s < 243) & (v <= med-5)
             core = cv2.morphologyEx(core.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3,3), np.uint8)) > 0
+            if np.any(core):
+                chr_body = (
+                    sea
+                    & (h >= med_h + 3)
+                    & (h <= min(124, med_h + 15))
+                    & (s >= 145)
+                    & (s <= max(145, med_s - 12))
+                    & (v >= 20)
+                    & (v <= med + 2)
+                )
+                num_c, lbl_c = cv2.connectedComponents(cv2.morphologyEx((core | chr_body).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+                if num_c > 1:
+                    hits = np.unique(lbl_c[(lbl_c > 0) & core])
+                    grown = np.isin(lbl_c, hits)
+                    if np.count_nonzero(grown) <= max(np.count_nonzero(core) * 4, 1800):
+                        core = grown
     _, _, stats, centers = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     parts = []
     for j, (_, _, w, ht, area) in enumerate(stats):

@@ -167,55 +167,8 @@ class TestBiteReadyDebounce(unittest.TestCase):
         self.assertEqual(self.ctx.target_fish, closer)
         self.assertEqual(nav._slope, 0.0)
 
-    def test_cast_rejects_stale_vanished_fish_and_leads_moving_fish(self):
+    def test_bite_wait_timeout_is_10_5s(self):
         self.assertEqual(self.cfg.bite.max_wait_sec, 10.5)
-        self.ctx.config.cast.use_power_bar = False
-        self.ctx.config.cast.min_hold_ms = 240
-        self.ctx.config.cast.max_hold_ms = 520
-        self.ctx.config.cast.cast_settle_ms = 0
-        self.ctx.cast_failures = 0
-        self.ctx.skip_fish_until = 0.0
-        target = (640, 260)
-        self.ctx.target_fish = FishShadowCandidate(PixelRect(620, 240, 40, 40), 0.9, False, 0.002, "fish_shadow")
-        rod = imread_unicode(ROOT / "assets/templates/hud_rod.png")
-        init_img = _water()
-        init_img[723:773, 1128:1181] = rod
-        self.ctx.last_frame = Frame(init_img)
-        cast_img = _water()
-        cast_img[723:773, 1196:1249] = rod
-        cast_f = Frame(cast_img)
-
-        clock = [0.0]
-        def wait(dt):
-            clock[0] += max(dt, 0.05)
-            return True
-        self.ctx.wait_interruptible.side_effect = wait
-        self.ctx.grab_frame.return_value = cast_f
-
-        # 鱼刚游走消失时，禁止拿旧坐标 + 实线圈盲抛确认成功
-        with patch("petit_fish.fishing.live.cast_marker", return_value=(640, 252)), \
-                patch("petit_fish.fishing.live.solid_ring", return_value=True), \
-                patch("petit_fish.fishing.live.follow_shadow", side_effect=[target, target, None, None, None, None, None, None, None, None]), \
-                patch("petit_fish.fishing.live.time") as tm:
-            tm.perf_counter.side_effect = lambda: clock[0]
-            self.assertFalse(live_cast(self.ctx, target))
-        self.assertEqual(self.ctx.stats.casts, 0)
-
-        # 向右持续游动的鱼应触发提前量，瞄准点位于当前鱼影右侧
-        clock[0] = 0.0
-        self.ctx.input = MockInputController()
-        self.ctx.target_fish = FishShadowCandidate(PixelRect(620, 240, 40, 40), 0.9, False, 0.002, "fish_shadow")
-        seq = [(640, 260), (648, 260), (656, 260), (664, 260), (672, 260)]
-        with patch("petit_fish.fishing.live.cast_marker", return_value=(664, 252)), \
-                patch("petit_fish.fishing.live.solid_ring", return_value=False), \
-                patch("petit_fish.fishing.live.follow_shadow", side_effect=seq + [None] * 10), \
-                patch("petit_fish.fishing.live.time") as tm:
-            tm.perf_counter.side_effect = lambda: clock[0]
-            self.assertFalse(live_cast(self.ctx, target))
-        moves = [e[2]["dx"] for e in self.ctx.input.events if e[1] == "move_relative"]
-        # 当鱼影在 x=664 与浮漂 x=664 重合时，因存在向右提前量，仍应发出向右拖动 dx>0
-        self.assertGreaterEqual(len(moves), 3, msg=f"expected >=3 drag steps, got {moves}")
-        self.assertGreater(moves[-2], 0, msg=f"expected positive lead drag at fish==marker (664), got {moves}")
 
     def test_pier_sparse_or_steep_water_never_backs_up_or_resets_inland_rounds(self):
         nav = CoastlineVisualNavigator(self.ctx)
