@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from petit_fish.core.config import load_config
-from petit_fish.core.types import FishingStats, Frame, RecognitionResult
-from petit_fish.fishing.actions import BiteFusionRecognizer, HookAndTensionReelAction
+from petit_fish.core.types import FishingMode, FishingStats, FishShadowCandidate, Frame, PixelRect, RecognitionResult
+from petit_fish.fishing.actions import AimAndCastAction, BiteFusionRecognizer, HookAndTensionReelAction
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
 from petit_fish.platform.input_ctrl import MockInputController
 from petit_fish.vision.fish_shadow import CoastlineObservation
@@ -122,6 +122,49 @@ class TestBiteReadyDebounce(unittest.TestCase):
                 patch.object(nav, "_center_sea_damped", return_value=True):
             self.assertTrue(nav._auto_recover_sea(flat_obs, Frame(_water())))
         self.assertNotIn("s", hold.call_args.args[0])
+
+    def test_aim_abort_sets_patrol_cooldown_and_resets_slope(self):
+        self.ctx.config.mode = FishingMode.PATROL
+        self.ctx.target_fish = FishShadowCandidate(PixelRect(250, 150, 40, 20), 0.9, False, 0.002, "fish_shadow")
+        self.ctx.skip_fish_until = 0.0
+        nav = CoastlineVisualNavigator(self.ctx)
+        nav._slope = 18.5
+        self.ctx.coastline_navigator = nav
+        with patch("petit_fish.fishing.actions.live.align", return_value=None):
+            ok = AimAndCastAction().run(self.ctx, RecognitionResult(True, box=self.ctx.target_fish.box), {})
+        self.assertFalse(ok)
+        self.assertGreater(self.ctx.skip_fish_until, 0.0)
+        self.assertEqual(nav._slope, 0.0)
+        self.assertGreater(nav._last_turn, 0.0)
+
+        # FIXED 模式不施加巡逻跳过冷却
+        self.ctx.config.mode = FishingMode.FIXED
+        self.ctx.skip_fish_until = 0.0
+        self.ctx.target_fish = FishShadowCandidate(PixelRect(250, 150, 40, 20), 0.9, False, 0.002, "fish_shadow")
+        with patch("petit_fish.fishing.actions.live.align", return_value=None):
+            self.assertFalse(AimAndCastAction().run(self.ctx, RecognitionResult(True, box=self.ctx.target_fish.box), {}))
+        self.assertEqual(self.ctx.skip_fish_until, 0.0)
+
+    def test_patrol_defers_far_edge_fish_until_closer_to_center(self):
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.skip_fish_until = 0.0
+        far_edge = FishShadowCandidate(PixelRect(240, 140, 40, 20), 0.9, False, 0.002, "fish_shadow")
+        closer = FishShadowCandidate(PixelRect(580, 220, 40, 20), 0.9, False, 0.002, "fish_shadow")
+        nav = CoastlineVisualNavigator(self.ctx)
+        self.ctx.grab_frame.return_value = Frame(_water())
+        self.ctx.fish_detector.extract_coastline.return_value = CoastlineObservation(True, 0.45, (0.53, 0.30), 0.44, 0.0)
+        self.ctx.fish_detector.detect.side_effect = [
+            RecognitionResult(True, 0.9, far_edge.box, "fish_shadow", {"best": far_edge}),
+            RecognitionResult(True, 0.9, far_edge.box, "fish_shadow", {"best": far_edge}),
+            RecognitionResult(True, 0.9, closer.box, "fish_shadow", {"best": closer}),
+            RecognitionResult(True, 0.9, closer.box, "fish_shadow", {"best": closer}),
+        ]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+                patch("petit_fish.navigation.coastline.low_stamina_hud", return_value=False), \
+                patch("petit_fish.navigation.coastline.inspect_pier", return_value=MagicMock(visible=False, dock=False, on_deck=False, rail_exit=None)):
+            self.assertTrue(nav.patrol_step_until_fish(max_duration_sec=3.0, min_walk_sec=0.0))
+        self.assertEqual(self.ctx.target_fish, closer)
+        self.assertEqual(nav._slope, 0.0)
 
 
 if __name__ == "__main__":

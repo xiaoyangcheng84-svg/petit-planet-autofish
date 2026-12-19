@@ -319,6 +319,16 @@ def _detect_power_bar_in_green(context: FishingContext, frame: Frame) -> tuple[b
 
 
 class AimAndCastAction(CustomAction):
+    @staticmethod
+    def _cooldown_after_aim_abort(context: FishingContext, sec: float = 1.8) -> None:
+        if context.config.mode == FishingMode.PATROL:
+            prev = getattr(context, "skip_fish_until", 0.0)
+            base = float(prev) if isinstance(prev, (int, float)) else 0.0
+            context.skip_fish_until = max(base, time.perf_counter() + sec)
+        nav = getattr(context, "coastline_navigator", None)
+        if nav is not None and hasattr(nav, "reset_turn_state"):
+            nav.reset_turn_state(pause_sec=0.35)
+
     def run(self, context: FishingContext, reco: RecognitionResult, param: dict[str, Any]) -> bool:
         cfg_cast = context.config.cast
         cast_btn = context.config.input.cast_button
@@ -336,14 +346,16 @@ class AimAndCastAction(CustomAction):
             context.publish_state()
             aligned = live.align(context, target_point, use_current=reco.algorithm == "PatrolLock")
             if aligned is None:
-                logger.info("停步复核未找到原目标或未对齐，取消抛竿")
+                logger.info("停步复核未找到原目标或未对齐，取消抛竿并短暂跳过以防反复抢镜")
                 context.target_fish = None
+                self._cooldown_after_aim_abort(context)
                 return False
             from petit_fish.platform.input_ctrl import MockInputController
             if context.config.mode != FishingMode.FIXED and not isinstance(context.input, MockInputController):
                 posed = live.prepare_cast_pose(context, aligned)
                 if posed is None:
                     context.target_fish = None
+                    self._cooldown_after_aim_abort(context)
                     return False
                 aligned = posed
                 # 回正迈步期间鱼还在游。偏离中心时重新转镜并让身体跟上，避免追着旧坐标抛。
@@ -355,8 +367,9 @@ class AimAndCastAction(CustomAction):
                     corrected = live.align(context, posed, use_current=True)
                     aligned = live.prepare_cast_pose(context, corrected) if corrected else None
                     if not aligned or abs(aligned[0]/frame.width - .5) > (.14 if near_side else .085):
-                        logger.info("回正后目标继续偏移，取消此竿并重新扫描")
+                        logger.info("回正后目标继续偏移，取消此竿并短暂跳过以防反复抢镜")
                         context.target_fish = None
+                        self._cooldown_after_aim_abort(context)
                         return False
             return live.cast(context, aligned)
 

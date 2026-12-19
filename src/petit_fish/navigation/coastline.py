@@ -294,6 +294,12 @@ class CoastlineVisualNavigator:
             return False
         return seen and now >= self._pier_cooldown
 
+    def reset_turn_state(self, pause_sec: float = 0.0) -> None:
+        """退出瞄准/抛竿回到巡逻时清空旧斜率平滑值，防止首帧按转镜前角度反向甩镜。"""
+        self._slope = 0.0
+        if pause_sec > 0.0:
+            self._last_turn = max(self._last_turn, time.perf_counter() + pause_sec)
+
     def _turn_back(self, *, bridge: bool, view: PierView | None = None) -> bool:
         """保持面海镜头，只反转沿岸移动方向。松开上一段的前进和冲刺键。"""
         self._release_keys()
@@ -1055,12 +1061,22 @@ class CoastlineVisualNavigator:
                 if (not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None
                         and (not self.context.is_live or self.can_lock_fish(obs))):
                     pt = fish_res.box.center
-                    if last_fish_pt is None or math.hypot(pt[0] - last_fish_pt[0], pt[1] - last_fish_pt[1]) <= frame.width * 0.08:
+                    # 巡逻时暂缓锁定极远且贴边的鱼影，避免先猛转抢镜再丢失回甩；横跑靠近后即可正常锁定。
+                    far_edge = (
+                        self.context.is_live
+                        and pt[1] < frame.height * 0.22
+                        and abs(pt[0] / max(1.0, float(frame.width)) - 0.5) > 0.20
+                    )
+                    if far_edge:
+                        fish_streak = 0
+                        last_fish_pt = None
+                    elif last_fish_pt is None or math.hypot(pt[0] - last_fish_pt[0], pt[1] - last_fish_pt[1]) <= frame.width * 0.08:
                         fish_streak += 1
                     else:
                         fish_streak = 1
-                    last_fish_pt = pt
-                    if self.context.is_live and fish_streak < required_confirm:
+                    if not far_edge:
+                        last_fish_pt = pt
+                    if not far_edge and self.context.is_live and fish_streak < required_confirm:
                         # 首帧即制动。奔跑到下一帧时目标可能已经滑出视野。
                         self._release_keys()
                         moving_strafe = sprinting = False
@@ -1076,6 +1092,7 @@ class CoastlineVisualNavigator:
                         self._reset_progress()
                         adjust_key = None
                         self.reset_sea_search()
+                        self.reset_turn_state()
                         self.context.target_fish = fish_res.detail.get("best")
                         if self.context.is_live and self.context.target_fish is not None:
                             self.context.patrol_lock = (frame.timestamp, self.context.target_fish)
