@@ -27,7 +27,7 @@ from petit_fish.fishing import live
 from petit_fish.fishing.daily_reward import DailyReward
 from petit_fish.fishing.food import can_eat, eat_food, food_hud
 from petit_fish.fishing.new_fish_dialog import NewFishDialog
-from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
+from petit_fish.vision.fishing_hud import Hud, cast_bite_button, classify_hud, low_stamina_hud
 from petit_fish.fishing.tension_controller import TensionReelController
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
 from petit_fish.navigation.localizer import UnifiedLocalizer
@@ -440,13 +440,63 @@ class ResumeFishingRecognizer(CustomRecognition):
 
 
 class BiteFusionRecognizer(CustomRecognition):
+    READY_DEBOUNCE_FRAMES = 3
+    READY_DEBOUNCE_SEC = 0.40
+    READY_MAX_GAP_SEC = 1.20
+
+    def __init__(self) -> None:
+        self._ready_since: float | None = None
+        self._ready_last_ts: float = 0.0
+        self._ready_streak: int = 0
+
+    def _reset_ready(self) -> None:
+        self._ready_since = None
+        self._ready_last_ts = 0.0
+        self._ready_streak = 0
+
+    @staticmethod
+    def _detect_live_bite(context: FishingContext, frame: Frame) -> RecognitionResult:
+        hook = context.bite_detector.detect_hook(frame)
+        if hook.hit:
+            return hook
+        btn_hit, btn_score = cast_bite_button(frame)
+        if btn_hit:
+            return RecognitionResult(True, score=btn_score, algorithm="BiteButton")
+        return hook
+
     def analyze(self, context: FishingContext, frame: Frame, param: dict[str, Any]) -> RecognitionResult:
         if context.is_live:
             hud = classify_hud(frame)
-            if hud != Hud.CAST:
-                # 卷轮/自由行动均表示咬钩等待已结束，禁止再次提竿。
-                return RecognitionResult(hud in (Hud.READY, Hud.REEL), algorithm=hud.name)
-            return context.bite_detector.detect_hook(frame)
+            if hud == Hud.REEL:
+                self._reset_ready()
+                # 卷轮出现表示咬钩等待已结束，立即接管拉线。
+                return RecognitionResult(True, algorithm=hud.name)
+            if hud == Hud.CAST:
+                self._reset_ready()
+                return self._detect_live_bite(context, frame)
+            if hud == Hud.READY:
+                # 即使单帧误判回持竿待机，也先检查咬钩气泡/高亮圆盘，避免真咬钩被跳过。
+                bite = self._detect_live_bite(context, frame)
+                if bite.hit:
+                    self._reset_ready()
+                    return bite
+                now = frame.timestamp if frame.timestamp > 0 else time.perf_counter()
+                if (
+                    self._ready_since is None
+                    or now < self._ready_last_ts
+                    or now - self._ready_last_ts > self.READY_MAX_GAP_SEC
+                ):
+                    self._ready_since = now
+                    self._ready_streak = 1
+                else:
+                    self._ready_streak += 1
+                self._ready_last_ts = now
+                if self._ready_streak >= self.READY_DEBOUNCE_FRAMES and (now - self._ready_since) >= self.READY_DEBOUNCE_SEC:
+                    self._reset_ready()
+                    return RecognitionResult(True, algorithm=Hud.READY.name)
+                return RecognitionResult(False, algorithm="READY_WAIT")
+            self._reset_ready()
+            return RecognitionResult(False, algorithm=hud.name)
         _, result = context.bite_detector.update(frame)
         return result
 
@@ -508,10 +558,11 @@ class HookAndTensionReelAction(CustomAction):
         if context.is_live and reco.algorithm == Hud.READY.name:
             context.last_reel_outcome = "unconfirmed"
             context.stats.missed_bites += 1
+            logger.info("咬钩等待期间连续确认回到持竿待机界面（未出现咬钩提示），跳过提竿并重扫")
             return True
         context.stats.bites += 1
         context.publish_state()
-        logger.info("检测到咬钩 (score=%.2f)，立刻提竿并进入红线张力博弈", reco.score)
+        logger.info("检测到咬钩 [%s] (score=%.2f)，立刻提竿并进入红线张力博弈", reco.algorithm, reco.score)
 
         if context.is_live:
             context.stats.current_state = "REELING"

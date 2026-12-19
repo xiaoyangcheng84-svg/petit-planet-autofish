@@ -636,9 +636,10 @@ class CoastlineVisualNavigator:
         if hard_face:
             return "FACE_SEA", dx, False, None
         coast_fitted = getattr(obs, "coast_fitted", True)
+        flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and y >= .64)
         if y > .59 or obs.water_ratio > .77:
-            if not coast_fitted:
-                # 检测框内只见纯水、未拟合出真实岸线（y 为 0.68/0.81 兜底值，常见于草岸/高台边）
+            if flat_fallback:
+                # 检测框内只见纯水、未拟合出真实岸线（y 为 0.68/0.81 兜底值或平斜率高台兜底）
                 # 严禁按 S 倒退导致丢海进入 STEP_LAND ↔ 360°寻海死循环，改为沿岸侧移寻找真实岸线。
                 return "COAST_SLIDE", dx, True, None
             if now - self._step_land_last_at > 4.0:
@@ -746,9 +747,10 @@ class CoastlineVisualNavigator:
                 self.direction = "ccw" if self.direction == "clockwise" else "clockwise"
                 logger.info("自动对海恢复第 %d 轮：切换沿开阔侧 %s 持续脱出窄角", self._recover_rounds, self.direction)
             side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
-            # 未拟合出真实岸线时绝不按 S 后退，避免高台/草岸退离海面引发死循环
+            # 未拟合出真实岸线或落回平斜率兜底值时绝不按 S 后退，避免高台/草岸退离海面引发死循环
             coast_fitted = getattr(obs, "coast_fitted", True)
-            need_back = coast_fitted and (obs.coast_y_center_norm >= .45 or obs.water_ratio >= .48)
+            flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and obs.coast_y_center_norm >= .64)
+            need_back = (not flat_fallback) and (obs.coast_y_center_norm >= .45 or obs.water_ratio >= .48)
             hold_sec = min(1.15, (.56 if need_back else .52) + .22 * max(0, self._recover_rounds - 1))
             keys = [side, self.cfg.move_back_key] if need_back else [side]
             self.context.character_facing = "unknown"

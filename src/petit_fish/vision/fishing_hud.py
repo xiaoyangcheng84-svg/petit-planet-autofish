@@ -94,6 +94,82 @@ def classify_hud(frame: Frame) -> Hud:
     return _resized_rod(frame)
 
 
+def cast_bite_button(frame: Frame) -> tuple[bool, float]:
+    """检测《星布谷地》咬钩时右下角抛竿动作圆盘亮起的 360° 黄绿色高亮环。
+
+    仅在已抛竿槽位定位到鱼竿图标后，以图标中心为基准比较外圈与周边背景，
+    兼容不同分辨率、UI 缩放及草地/深海/沙滩等不同底色。
+    """
+    raw = _corner(frame, -223, 674, 223, 126)
+    light = _light(raw)
+    best_pose: tuple[float, float, float, float] | None = None
+    for scale in (1.0, .9, 1.1, .8, 1.2, .72, 1.32):
+        tpl = _rod_scaled(scale) if scale != 1.0 else _template("hud_rod")
+        if raw.shape[0] < tpl.shape[0] or raw.shape[1] < tpl.shape[1]:
+            continue
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(light, tpl, cv2.TM_CCOEFF_NORMED))
+        min_score = 0.55 if scale == 1.0 else 0.62
+        if score < min_score:
+            continue
+        right = (raw.shape[1] - x - tpl.shape[1] / 2) / scale
+        bottom = (raw.shape[0] - y - tpl.shape[0] / 2) / scale
+        if 33 <= bottom <= 76 and 36 <= right <= 79:
+            cx = x + tpl.shape[1] / 2
+            cy = y + tpl.shape[0] / 2
+            if best_pose is None or float(score) > best_pose[3]:
+                best_pose = (cx, cy, scale, float(score))
+    if best_pose is None:
+        return False, 0.0
+
+    cx, cy, scale, _ = best_pose
+    ph, pw = raw.shape[:2]
+    yy, xx = np.ogrid[:ph, :pw]
+    dy = yy - cy
+    dx = xx - cx
+    dist = np.hypot(dx, dy)
+    ring_m = (dist >= 30.0 * scale) & (dist <= 36.0 * scale)
+    bg_m = (dist >= 41.5 * scale) & (dist <= 51.0 * scale)
+    if np.count_nonzero(ring_m) < 60 or np.count_nonzero(bg_m) < 80:
+        return False, 0.0
+
+    raw_f = raw.astype(np.float32)
+    bg_bgr = np.median(raw_f[bg_m], axis=0)
+    b, g, r = raw_f[:, :, 0], raw_f[:, :, 1], raw_f[:, :, 2]
+    db, dg, dr = b - bg_bgr[0], g - bg_bgr[1], r - bg_bgr[2]
+    gb = g - b
+    bg_gb = float(bg_bgr[1] - bg_bgr[0])
+    dgb = gb - bg_gb
+
+    med_dg = float(np.median(dg[ring_m]))
+    med_dr = float(np.median(dr[ring_m]))
+    med_db = float(np.median(db[ring_m]))
+    med_dgb = float(np.median(dgb[ring_m]))
+    if med_dg < 18.0 or med_dr < 15.0:
+        return False, 0.0
+    if not (med_dgb >= 16.0 or (med_dg >= 24.0 and med_dr >= 24.0 and med_dr - med_db >= 16.0)):
+        return False, 0.0
+
+    lime_ok = (
+        ring_m
+        & (gb >= 22.0)
+        & (dg >= 15.0)
+        & (dr >= 12.0)
+        & ((g - r) <= 55.0)
+        & ((dgb >= 14.0) | ((dg >= 20.0) & (dr >= 20.0) & (dr - db >= 14.0)))
+    )
+    ang = np.arctan2(dy, dx)
+    sectors_hit = 0
+    for k in range(12):
+        a0 = -np.pi + k * (2 * np.pi / 12)
+        a1 = a0 + 2 * np.pi / 12
+        if np.count_nonzero((ang >= a0) & (ang < a1) & lime_ok) >= 3:
+            sectors_hit += 1
+    if sectors_hit < 10:
+        return False, 0.0
+    score = min(1.0, 0.72 + 0.02 * sectors_hit + min(0.04, max(0.0, (med_dg - 18.0) / 400.0)))
+    return True, round(score, 3)
+
+
 def catch_banner(frame: Frame) -> bool:
     """左侧鱼名提示。要求同时有圆形彩色图标、白色短文字和深色底。"""
     panel = _corner(frame, 0, 430, 180, 46)
