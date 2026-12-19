@@ -224,7 +224,10 @@ class CoastlineVisualNavigator:
         ahead = obs.coast_y_right if self.direction == "clockwise" else obs.coast_y_left
         cove_ahead = ahead is not None and ahead >= .46
         keys = [side]
-        if not reversed_dir and (self._unstuck_level == 2 or cove_ahead):
+        coast_fitted = getattr(obs, "coast_fitted", True)
+        flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and obs.coast_y_center_norm >= .64)
+        can_back = (not flat_fallback) and obs.water_ratio >= .35 and abs(obs.coast_slope_deg) <= 25.0
+        if can_back and not reversed_dir and (self._unstuck_level == 2 or cove_ahead):
             if close or cove_ahead or obs.water_ratio >= .16:
                 keys.append(self.cfg.move_back_key)
         elif not reversed_dir and not close and self._unstuck_level != 3 and now_u >= self._forward_allowed:
@@ -431,11 +434,12 @@ class CoastlineVisualNavigator:
                     scaled = 10 if scaled > 0 else -10
                 dx = max(-cap, min(cap, scaled))
         elif side or status == "RETURN_SEA":
-            if self._travel_since is None:
-                self._travel_since = now
             if self._travel_last_ts is None or now - self._travel_last_ts > 1.2:
+                self._travel_since = now
                 self._travel_accum = 0.0
             else:
+                if self._travel_since is None:
+                    self._travel_since = now
                 self._travel_accum += min(0.30, max(0.0, now - self._travel_last_ts))
             self._travel_last_ts = now
             coast_fitted = getattr(obs, "coast_fitted", True)
@@ -449,7 +453,8 @@ class CoastlineVisualNavigator:
             if (now - self._travel_since >= .35) or self._travel_accum >= .35 or centered_sea:
                 self._idle_turns = 0
                 self._turn_damp = 1.0
-            if (now - self._travel_since >= 1.5) or self._travel_accum >= 1.5 or centered_sea:
+            # 仅在持续有效移动 >= 1.5s 后才清零恢复轮次，避免单帧假海面把内陆返海永远重置回第 1 轮。
+            if (now - self._travel_since >= 1.5) or self._travel_accum >= 1.5:
                 self._recover_rounds = 0
                 self._inland_runs = 0
             if side and obs.coast_y_center_norm <= .56 and obs.water_ratio <= .72 and self._travel_accum >= .6:
@@ -644,7 +649,8 @@ class CoastlineVisualNavigator:
         coast_fitted = getattr(obs, "coast_fitted", True)
         flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and y >= .64)
         if y > .59 or obs.water_ratio > .77:
-            if flat_fallback:
+            # 低海面占比或陡斜岸边（常见于码头/桥墩/急弯）禁止按 S 倒退，避免越退越往内陆走。
+            if flat_fallback or (obs.water_ratio <= .77 and (obs.water_ratio < .35 or abs(obs.coast_slope_deg) > 22.0)):
                 # 检测框内只见纯水、未拟合出真实岸线（y 为 0.68/0.81 兜底值或平斜率高台兜底）
                 # 严禁按 S 倒退导致丢海进入 STEP_LAND ↔ 360°寻海死循环，改为沿岸侧移寻找真实岸线。
                 return "COAST_SLIDE", dx, True, None

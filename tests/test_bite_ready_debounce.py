@@ -217,6 +217,34 @@ class TestBiteReadyDebounce(unittest.TestCase):
         self.assertGreaterEqual(len(moves), 3, msg=f"expected >=3 drag steps, got {moves}")
         self.assertGreater(moves[-2], 0, msg=f"expected positive lead drag at fish==marker (664), got {moves}")
 
+    def test_pier_sparse_or_steep_water_never_backs_up_or_resets_inland_rounds(self):
+        nav = CoastlineVisualNavigator(self.ctx)
+        # 1) 码头低海面占比 (11%) 或陡斜岸 (-35°) 禁止 STEP_LAND 后退，改横移
+        for obs in (
+            CoastlineObservation(True, 0.11, (0.53, 0.45), 0.67, -6.0),
+            CoastlineObservation(True, 0.48, (0.53, 0.45), 0.68, -35.3),
+        ):
+            status, _, strafe, adjust = nav.coast_controls(obs, 5.0)
+            self.assertEqual((status, strafe, adjust), ("COAST_SLIDE", True, None))
+
+        # 2) _unstuck_hop 在海面仅 14% 时禁止带 s 后退
+        nav._unstuck_level = 1
+        low_sea = CoastlineObservation(True, 0.14, (0.53, 0.40), 0.50, -5.0, coast_y_right=0.52)
+        self.ctx.wait_interruptible.return_value = True
+        self.ctx.fish_detector.extract_coastline.return_value = low_sea
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+                patch.object(nav, "_hold_keys", return_value=True) as hold:
+            self.assertTrue(nav._unstuck_hop(low_sea, Frame(_water())))
+        self.assertNotIn("s", hold.call_args_list[0].args[0])
+
+        # 3) 单帧假海面 (42%) 不能把 _inland_runs / _recover_rounds 清零
+        nav._recover_rounds = 2
+        nav._inland_runs = 2
+        flash_sea = CoastlineObservation(True, 0.42, (0.53, 0.35), 0.50, 3.7)
+        nav.coast_controls(flash_sea, 10.0)
+        self.assertEqual(nav._recover_rounds, 2)
+        self.assertEqual(nav._inland_runs, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
