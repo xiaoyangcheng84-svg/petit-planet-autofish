@@ -203,10 +203,16 @@ def segment_smooth_water(
         visible[max(0,p.y-offset.y):max(0,p.y2-offset.y),
                 max(0,p.x-offset.x):max(0,p.x2-offset.x)] = False
 
+    # 排除画面顶部高明低饱和平滑晴朗蓝天（防止平视机位把顶部蓝天误认成 7% 远海）
+    sky = np.zeros((h, w), bool)
+    sky_lim = max(0, round(.32 * fh) - offset.y)
+    if sky_lim > 0:
+        sky[:sky_lim] = (val[:sky_lim] >= 224) & (sat[:sky_lim] <= 105) & (grain[:sky_lim] < 1.1) & (std[:sky_lim] < 3.5)
+
     # 夜间沙滩和草地之间有一条暗蓝色过渡带，色相和海水接近。
     # 暗处要求足够的相对色差，亮处保留低饱和的阴天水面。
     blue = ((hue >= 88) & (hue <= 125) & (b-r >= 18) & (b >= g-4)
-            & (val >= 32) & (val <= 242) & (sat >= 58)
+            & (val >= 32) & (val <= 242) & (sat >= 58) & (~sky)
             & ((g-r >= 12) | ((hue >= 100) & (b-g >= 13))))
     cap = float(np.clip(config.water_max_texture_std, 3., 8.))
     open_water = (blue & visible & (std <= cap)
@@ -216,13 +222,17 @@ def segment_smooth_water(
     # 日落偏绿与护眼暖屏下，只有足够平整且连片的区域能独立作为水面。
     # 夜草与沙滩边缘虽有相同色相，通常不具备这种空间连续性。
     teal = ((hue >= 55) & (hue < 88) & (val >= 75) & (val <= 238)
-            & (g-r >= 38) & (b-r >= 7) & (sat >= 65))
+            & (g-r >= 38) & (b-r >= 7) & (sat >= 65) & (~sky))
     green = teal & visible & (grain < .62) & (std < 1.65)
     if navigation:
-        # 低机位的近岸碎浪反差很大。仅导航时补回高饱和连片蓝水，不扩大鱼影搜索区。
-        waves = (visible & (hue >= 92) & (hue <= 104) & (sat >= 176)
+        # 低机位近岸碎浪与晴天平视青蓝波浪反差较大（std 可达 15~18）。仅导航时补回高连片海面，不扩大鱼影搜索区。
+        waves = (visible & (~sky) & (hue >= 92) & (hue <= 104) & (sat >= 176)
                  & (val >= 95) & (val <= 235) & (g-r >= 45))
-        open_water |= waves & (cv2.blur(waves.astype(np.float32), (31,19)) > .62)
+        sunlit = (visible & (~sky) & (hue >= 84) & (hue <= 106) & (sat >= 96)
+                  & (val >= 110) & (val <= 222) & (b-r >= 55) & (g-r >= 40)
+                  & (b >= g - 12) & (std <= 20.0))
+        nav_band = waves | sunlit
+        open_water |= nav_band & (cv2.blur(nav_band.astype(np.float32), (31, 19)) > .56)
     seeds = open_water | green
     # 用局部覆盖率去掉散落在草丛、岩石和栏杆之间的小色块。
     density = cv2.blur(seeds.astype(np.float32), (31, 23))
@@ -260,7 +270,7 @@ def segment_smooth_water(
 
     # 仅在已验证水面附近吸收碎浪和低照度过渡，不能把整片陆地并入水域。
     near = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 29))) > 0
-    water_tone = (blue & (std <= cap+2.5)) | (teal & (std < 2.4) & (grain < .86))
+    water_tone = (blue & (std <= (20.0 if navigation else cap + 2.5))) | (teal & (std < 2.4) & (grain < .86))
     pure = ((core > 0) | (near & visible & water_tone & (std < cap))).astype(np.uint8)*255
     glare = (val > 170) & (sat < 155) & (b >= r-8)
     # 鱼周围的金环可与人物遮罩相切。保留紧靠海面的环线，再有限填洞。

@@ -531,3 +531,16 @@ class TestCoastGuard(unittest.TestCase):
         downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
         self.assertIn("a", downs)
         self.assertIn("s", downs)
+
+    def test_daytime_sandy_beach_with_white_foam_never_triggers_on_deck(self):
+        # 复现实机白天拐角 (16:26:35 / 16:42:22)：大片橙色沙滩 (sand>=70%) 配平行白浪纹绝不可误判为木桥面 on_deck 折返
+        im = np.full((300, 480, 3), (150, 128, 38), np.uint8)
+        im[150:] = (58, 92, 162)  # 白天橙红沙滩 (H≈14, S≈164, V≈162)
+        for k in range(8):
+            y0 = 160 + k * 15
+            cv2.line(im, (30, y0), (430, y0 + 18), (215, 228, 232), 2)
+        for right in (True, False):
+            v = inspect_pier(im, right)
+            self.assertGreater(v.sand, 0.5)
+            self.assertFalse(v.on_deck, f"right={right} 白天橙色沙滩与浪纹绝不可误判 on_deck")
+            self.assertFalse(self.nav._bridge_ahead(v))

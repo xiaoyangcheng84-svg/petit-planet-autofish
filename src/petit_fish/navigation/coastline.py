@@ -70,6 +70,7 @@ class CoastlineVisualNavigator:
         self._idle_turns = 0
         self._turn_damp = 1.0
         self._recover_rounds = 0
+        self._inland_runs = 0
         self._last_backed_at = -math.inf
         self._travel_since: float | None = None
         self._travel_accum = 0.0
@@ -444,6 +445,7 @@ class CoastlineVisualNavigator:
                 self._turn_damp = 1.0
             if (now - self._travel_since >= 1.5) or self._travel_accum >= 1.5 or centered_sea:
                 self._recover_rounds = 0
+                self._inland_runs = 0
             if side and obs.coast_y_center_norm <= .56 and obs.water_ratio <= .72 and self._travel_accum >= .6:
                 self._step_land_streak = 0
         else:
@@ -836,6 +838,7 @@ class CoastlineVisualNavigator:
 
         if found_real_coast:
             self._center_sea_damped(max_steps=5)
+            self._inland_runs = 0
             self.reset_sea_search()
             logger.info("360° 自动寻海成功，已重新对准真实岸线")
             return True
@@ -849,30 +852,54 @@ class CoastlineVisualNavigator:
             self.reset_sea_search()
             return True
 
-        # 若镜头转动正常但 360° 均未见海（如刚才 S 退入树林/礁石后方），短步移出遮挡后继续自动寻海
-        if not camera_stalled and self._recover_rounds <= 3:
+        # 若镜头转动正常但 360° 均未见海（如误退上岸进入树林/坡地/内陆）：
+        # 绝不原地左右切方向各走 0.65s 互相抵消；改为沿岛屿外向直线奔跑脱出，每 0.18s 复查海面，一见海立刻刹车！
+        if not camera_stalled:
+            self._inland_runs += 1
             now_r = time.perf_counter()
-            if self._recover_rounds >= 2:
-                self.direction = "ccw" if self.direction == "clockwise" else "clockwise"
             side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
-            if now_r - self._last_backed_at < 15.0 and self._recover_rounds == 1:
+            if self._inland_runs == 1 and now_r - self._last_backed_at < 15.0:
                 hop_keys = [self.cfg.move_forward_key]
-                hop_sec = .62
+                hop_sec = .95
+                use_sprint = False
+            elif self._inland_runs == 1:
+                hop_keys = [side, self.cfg.move_forward_key]
+                hop_sec = 1.05
+                use_sprint = False
             else:
-                hop_keys = [side, self.cfg.move_forward_key] if self._recover_rounds == 2 else [side]
-                hop_sec = .65
-            logger.info("360° 巡扫被地形遮挡，自动移位 %s 脱出遮挡后复查海面", "+".join(hop_keys))
+                # 连续多轮仍未见海：说明已深入岸上内陆。每轮顺时针偏转约 85° 换一个朝向并持续向前跑向海边（环形岛必遇海岸）
+                yaw_steps = 3 if self._inland_runs <= 3 else 4
+                for _ in range(yaw_steps):
+                    inp.move_relative(sweep_dir * sweep_step, 0)
+                    if not self.context.wait_interruptible(.10):
+                        return False
+                hop_keys = [self.cfg.move_forward_key]
+                hop_sec = min(3.6, 1.8 + 0.55 * (self._inland_runs - 1))
+                use_sprint = bool(self.cfg.use_sprint)
+            logger.info(
+                "360° 巡扫未见海面(内陆返海第 %d 轮)，自动向 %s 持续移动(最长 %.1fs) 直至重见海面",
+                self._inland_runs, "+".join(hop_keys), hop_sec,
+            )
             self.context.character_facing = "unknown"
-            if not self._hold_keys(hop_keys, hop_sec, with_sprint=False, jump_after=.14):
+            ok_run, saw_sea = self._inland_escape_run(hop_keys, hop_sec, with_sprint=use_sprint)
+            if not ok_run:
                 return False
+            if saw_sea:
+                self._center_sea_damped(max_steps=5)
+                self._inland_runs = 0
+                self._recover_rounds = 0
+                logger.info("内陆返海脱困成功，已重见海面并恢复沿岸巡逻")
             self.reset_sea_search()
+            if not saw_sea and self._inland_runs % 5 == 0:
+                if not self.context.wait_interruptible(2.0):
+                    return False
             return True
 
-        # 镜头未响应或连续 3 轮全向移位仍无海面：温和自动退避（持续复核海面/鱼影），到期后自动重试而非死等人工
+        # 镜头完全未响应（可能窗口遮挡/弹窗）：温和退避并持续复核海面，到期后自动重试
         backoff = min(6.0, 2.0 * self._recover_rounds)
         logger.warning(
-            "自动寻海第 %d 轮未见海面（镜头响应=%s），暂停 %.1fs 并持续复核后自动重试",
-            self._recover_rounds, not camera_stalled, backoff,
+            "自动寻海第 %d 轮镜头无响应，暂停 %.1fs 并持续复核后自动重试",
+            self._recover_rounds, backoff,
         )
         end_t = time.perf_counter() + backoff
         while time.perf_counter() < end_t:
@@ -886,14 +913,70 @@ class CoastlineVisualNavigator:
                 if re_obs.has_water and re_obs.water_ratio >= .10:
                     logger.info("退避复核期间检测到海面(%.0f%%)，立即恢复自动巡逻", re_obs.water_ratio * 100)
                     self._recover_rounds = 0
+                    self._inland_runs = 0
                     self.reset_sea_search()
                     return True
             if not self.context.wait_interruptible(.25):
                 return False
-        # 退避结束后重置寻海预算进入下一轮自动重试（限制轮次上限避免退避无限增长）
         self._recover_rounds = min(self._recover_rounds, 2)
         self.reset_sea_search()
         return True
+
+    def _inland_escape_run(
+        self,
+        keys: list[str],
+        max_sec: float,
+        *,
+        with_sprint: bool = False,
+    ) -> tuple[bool, bool]:
+        """内陆返海脱困奔跑：分段按住移动并每 0.18s 复查海面，一见海面立即松键停止；若顶墙停滞提前中止换向。"""
+        inp = self.context.input
+        t0 = time.perf_counter()
+        deadline = t0 + max(0.2, max_sec)
+        max_iters = max(2, int(math.ceil(max_sec / 0.18)) + 1)
+        jumped = False
+        anchor_sig: np.ndarray | None = None
+        anchor_ts = t0
+        saw_sea = False
+        try:
+            for k in keys:
+                inp.key_down(k)
+            if with_sprint:
+                inp.key_down(self.cfg.sprint_key)
+            for step_idx in range(max_iters):
+                if self.context.is_stopped() or time.perf_counter() >= deadline:
+                    break
+                now = time.perf_counter()
+                if not jumped and (now - t0 >= .16 or step_idx >= 1):
+                    inp.press_key(self.cfg.jump_key, hold_ms=70)
+                    jumped = True
+                if not self.context.wait_interruptible(min(.18, max(.02, deadline - time.perf_counter()))):
+                    return False, False
+                probe = self.context.grab_frame()
+                if probe is None:
+                    break
+                if self.context.is_live and classify_hud(probe) != Hud.READY:
+                    return False, False
+                cur_obs = self.context.fish_detector.extract_coastline(probe)
+                if cur_obs.has_water and cur_obs.water_ratio >= .09:
+                    saw_sea = True
+                    break
+                sig = self._scene_signature(probe.image)
+                if anchor_sig is None:
+                    anchor_sig = sig
+                    anchor_ts = time.perf_counter()
+                elif time.perf_counter() - anchor_ts >= .95:
+                    if self._scene_similarity(anchor_sig, sig) >= .91:
+                        logger.info("内陆返海前方遇阻，提前停步换向继续找海")
+                        break
+                    anchor_sig = sig
+                    anchor_ts = time.perf_counter()
+            return not self.context.is_stopped(), saw_sea
+        finally:
+            if with_sprint:
+                inp.key_up(self.cfg.sprint_key)
+            for k in keys:
+                inp.key_up(k)
 
     def patrol_step_until_fish(self, max_duration_sec: float = 5.5, min_walk_sec: float = 1.0) -> bool:
         """沿海岸线切线方向大步移动寻路找鱼；仅当连续确认看见真实黑鱼影时才停步返回 True。"""

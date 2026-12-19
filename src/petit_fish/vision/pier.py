@@ -301,11 +301,13 @@ def _detect_on_deck(
     b_ch: np.ndarray,
     g_ch: np.ndarray,
     r_ch: np.ndarray,
+    sand: float,
     grass: float,
     right: bool,
 ) -> tuple[bool, int]:
-    """检测角色是否已走上木栈桥/浮码头桥面（即使脚下无沙地 sand≈0 也能识别），并返回脱桥方向 (-1左/+1右)。"""
-    if grass >= 0.08:
+    """检测角色是否已走上木栈桥/浮码头桥面（仅在脚下无沙地 sand<0.15 时启用），并返回脱桥方向 (-1左/+1右)。"""
+    # 踩在沙滩上 (sand>=0.15) 时绝不可触发 on_deck，彻底防止白天橙色沙滩上的白色浪纹误判为木桥面折返。
+    if sand >= 0.15 or grass >= 0.08:
         return False, 0
     sea = (h >= 85) & (h <= 111) & (s >= 115) & (v >= 45) & ((b_ch - r_ch) >= 18) & ((g_ch - r_ch) >= 10)
     if float(sea[45:260, :].mean()) < 0.10:
@@ -404,7 +406,7 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     if not right:
         exit_side = -exit_side
 
-    on_deck, deck_exit = _detect_on_deck(gray, h, s, v, b_ch, g_ch, r_ch, grass, right)
+    on_deck, deck_exit = _detect_on_deck(gray, h, s, v, b_ch, g_ch, r_ch, sand, grass, right)
 
     # 木码头与桥柱只存在于非草地海岸（或角色已踩上木桥面时同样必须放行识别）
     if grass < .18 and (sand >= .14 or on_deck):

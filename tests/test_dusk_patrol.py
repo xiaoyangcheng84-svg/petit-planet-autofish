@@ -223,7 +223,7 @@ class TestDuskPatrol(unittest.TestCase):
         base = rng.integers(0, 255, (300, 480, 3), dtype=np.uint8)
         other = 255 - base
         # 模拟转满一圈回到初始画面 (step 10 回到 base)
-        seq = [Frame(other)] * 10 + [Frame(base)] * 4
+        seq = [Frame(other)] * 10 + [Frame(base)] * 12
         self.ctx.grab_frame.side_effect = seq
         self.ctx.fish_detector = MagicMock()
         self.ctx.fish_detector.extract_coastline.return_value = lost
@@ -292,6 +292,42 @@ class TestDuskPatrol(unittest.TestCase):
                 self.nav._auto_recover_sea(corner, self.ctx.grab_frame.return_value)
                 dirs.append(self.nav.direction)
         self.assertEqual(dirs, ["clockwise", "ccw", "ccw", "ccw"])
+
+    def test_daytime_sunlit_rippled_ocean_with_blue_sky_detects_ocean_not_sky(self):
+        # 复现实机晴天平视海面（上方蓝天 + 中部反差波浪青蓝海面 + 下方橙色沙滩）：拒绝蓝天误判、准确检出大片晴天海面
+        from petit_fish.vision.fish_shadow import FishShadowDetector
+
+        im = np.zeros((600, 960, 3), np.uint8)
+        im[:185] = (242, 235, 190)  # 晴天顶部蓝天 (V≈242, S≈55)
+        im[185:415] = (162, 152, 72)  # 晴天青蓝海面 (H≈93, S≈142, V≈162)
+        for y in range(192, 412, 9):
+            cv2.line(im, (0, y), (959, y), (195, 186, 108), 2)  # 日照波纹 (std ≈ 10~13)
+        im[415:] = (74, 102, 168)  # 橙色沙滩
+        det = FishShadowDetector(self.ctx.config.fish_shadow)
+        obs = det.extract_coastline(Frame(im))
+        self.assertTrue(obs.has_water)
+        self.assertGreaterEqual(obs.water_ratio, 0.30, "晴天平视波浪海面必须完整检出")
+        self.assertGreaterEqual(obs.coast_y_center_norm, 0.55, "岸线应在真实海滩交界处而非顶部蓝天 (0.15)")
+
+    def test_inland_escape_runs_outward_across_rounds_and_stops_immediately_on_sea(self):
+        # 深入岸上多轮 360° 均未见海时，必须持续换向朝前奔跑（绝不原地左右切 a/d 抵消），且一见海面立即停步对海
+        lost = CoastlineObservation(False, .0, (.5, .5), .5, 0., coast_fitted=False)
+        found = CoastlineObservation(True, .38, (.53, .35), .45, 2.0, coast_fitted=True)
+        self.ctx.wait_interruptible.return_value = True
+        rng = np.random.default_rng(202)
+        base = rng.integers(0, 255, (300, 480, 3), dtype=np.uint8)
+        other = 255 - base
+        self.ctx.fish_detector = MagicMock()
+        # 第 1 轮（无近期后退）未见海 -> 第 2 轮偏转后向前奔跑，第 2 帧即发现海面并立即刹车
+        self.nav._inland_runs = 1
+        self.ctx.grab_frame.side_effect = [Frame(other)] * 10 + [Frame(base)] + [Frame(other), Frame(base), Frame(base)]
+        self.ctx.fish_detector.extract_coastline.side_effect = [lost] * 11 + [lost, found, found]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            ok = self.nav._auto_recover_sea(lost, Frame(base))
+        self.assertTrue(ok)
+        downs = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertIn("w", downs, "多轮内陆返海应持续朝前奔跑脱出内陆")
+        self.assertEqual(self.nav._inland_runs, 0, "重见海面后应清零内陆逃脱轮次")
 
 
 if __name__ == "__main__":

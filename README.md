@@ -1,4 +1,4 @@
-# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.31
+# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.32
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)
@@ -9,10 +9,16 @@
 ## 如何开始
 
 1. 在远航星海边装备鱼竿。关闭大地图和菜单，面向海面，让画面同时看见水和岸。使用默认键鼠提示与左键钓鱼。
-2. 下载 [v0.3.31 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.31/PetitPlanetAutoFish-v0.3.31-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
+2. 下载 [v0.3.32 Windows x64 免安装版](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v0.3.32/PetitPlanetAutoFish-v0.3.32-win-x64.zip) 并完整解压，右键/双击运行 `PetitPlanetAutoFish.exe` 并确认 Windows 管理员提示；或按下方源码方式运行。
 3. 保持默认「海岸自动寻路钓鱼」，选择面海向右或向左，首次可将最大钓获数设为 1。点击「启动寻路钓鱼」。
 4. 保持游戏在前台。F9 暂停或恢复，F10 停止，F8 保存截图。切换窗口后会暂停，回到游戏按 F9 恢复。若目标鱼影因海岸空气墙或射程无法触达，程序会自动收竿重调或跳过该鱼继续巡逻，不再停机。
 5. 需要排查时查看 `logs/petit_fish_日期.log` 和 `logs/snapshots`。录像校准环境为 2560×1600，系统缩放 150%。已在 2560×1600 实机验证键盘、沿岸寻鱼、拖动抛竿和红线点按。其他分辨率和长时间环岛尚未实测。
+
+## v0.3.32 修复白天沙滩拐角误折返，解决走上岸内陆无限转视角并补齐晴天平视海面识别
+
+- **根治白天沙滩拐角无故折返**：在 `_detect_on_deck` 中强制要求脚下无沙地（`sand < 0.15`），彻底消除白天橙色沙滩配白浪纹被误判为木桥面（`deck sand=56%..100%`）导致的频繁折返，同时避免误触发脱桥斜退 `d+s` 将角色退上陆地。
+- **根治走上岸内陆后无限原地转视角**：重构 360° 寻海未见海时的内陆返海机制（`_inland_escape_run`），彻底取消原第 3/4 轮左右来回切换 `a`/`d` 各走 0.65s 互相抵消的死循环；改为逐轮偏转朝向并持续向前奔跑（带跳跃越障，每 0.18s 复查海面，一见海面立刻刹车对海，遇墙提前换向），即使深入岸上也能在十余秒内自动跑回海边。
+- **修复晴天平视机位海面漏检与蓝天误判**：排除画面顶部平滑高明蓝天（避免误算成 7% 远海），并在导航水体分割中补齐晴天强波纹青蓝海面（`std <= 20`），准确锁定真实海面与岸线。
 
 ## v0.3.31 新增钓到新鱼对话框自动识别与点击结束
 
