@@ -544,3 +544,31 @@ class TestCoastGuard(unittest.TestCase):
             self.assertGreater(v.sand, 0.5)
             self.assertFalse(v.on_deck, f"right={right} 白天橙色沙滩与浪纹绝不可误判 on_deck")
             self.assertFalse(self.nav._bridge_ahead(v))
+
+    def test_smooth_curved_sand_corner_never_triggers_dock(self):
+        # 复现实机拐角折返：平滑探入海面的夜间紫沙与白天暖沙拐角，颜色与脚下沙滩一致且无木板/桥柱纹理，绝不可误判为码头
+        cases = (
+            ("night", (68, 56, 86), (140, 100, 10)),
+            ("day", (65, 118, 175), (140, 100, 10)),
+        )
+        for label, sand_bgr, sea_bgr in cases:
+            im = np.full((300, 480, 3), sea_bgr, np.uint8)
+            im[190:] = sand_bgr
+            cv2.ellipse(im, (430, 80), (95, 52), 0, 0, 360, sand_bgr, -1)
+            cv2.ellipse(im, (430, 195), (110, 100), 0, 0, 360, sand_bgr, -1)
+            v = inspect_pier(im, True)
+            self.assertGreater(v.sand, 0.5, f"{label} 沙岬角测试帧脚下应识别为沙滩")
+            self.assertFalse(v.dock, f"{label} 平滑弯曲沙滩拐角绝不可误判为码头 dock")
+            self.assertFalse(v.dock_ahead)
+            self.assertFalse(self.nav._bridge_ahead(v))
+
+        # 若相同颜色区域具有显著木板缝/桥柱竖纹（模拟实机同色木码头），仍必须检出 dock
+        textured = np.full((300, 480, 3), (140, 100, 10), np.uint8)
+        textured[190:] = (68, 56, 86)
+        cv2.rectangle(textured, (320, 45), (470, 96), (68, 56, 86), -1)
+        for y in range(50, 95, 7):
+            cv2.line(textured, (322, y), (468, y), (25, 22, 32), 2)
+        for x in range(330, 470, 26):
+            cv2.line(textured, (x, 46), (x, 125), (22, 20, 28), 3)
+        vt = inspect_pier(textured, True)
+        self.assertTrue(vt.dock and vt.dock_ahead, "带木板缝与桥柱纹理的同色码头必须继续检出")

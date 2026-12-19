@@ -177,6 +177,8 @@ def _dock_visible(
     r_ch: np.ndarray,
     gray: np.ndarray,
     right: bool,
+    *,
+    sand_ref_bgr: np.ndarray | None = None,
 ) -> tuple[bool, bool]:
     """检测浮码头边缘、高架桥柱木平台及蓝色浮筒，返回 (dock_visible, dock_ahead)。
     在方向对齐坐标中（行进方向恒为右侧 +x），仅当码头/桥柱落在前侧或中央时 dock_ahead=True，
@@ -223,6 +225,7 @@ def _dock_visible(
 
     dock = False
     dock_ahead = False
+    edges_all = cv2.Canny(gray, 20, 55)
 
     # 1) 木平台边缘紧邻下方海水，或高架桥柱平台下方 38px 处为阴影水带
     upper = cv2.blur(wood_u8.astype(np.float32), (9, 14))
@@ -242,13 +245,25 @@ def _dock_visible(
                 top_band = sea[max(0, y_img - 22) : max(1, y_img - 6), x : x + w]
                 if top_band.size and float(top_band.mean()) > .65:
                     continue
+            # 排斥弯曲海滩拐角：若候选区域缺少木板/栏杆/桥柱纹理 (edge_density < 0.085)
+            # 且颜色与脚下沙滩几乎一致，则只是探入海面的光滑沙岬角，不能误判为码头折返。
+            fy1, fy2 = max(0, y_img - 16), min(300, y_img + z + 16)
+            edge_density = float(edges_all[fy1:fy2, x : x + w].mean() / 255.0)
+            if edge_density < 0.085 and sand_ref_bgr is not None:
+                patch_mask = wood_u8[fy1:y_img + z, x : x + w] > 0
+                if np.count_nonzero(patch_mask) >= 40:
+                    pb = float(np.median(b_ch[fy1:y_img + z, x : x + w][patch_mask]))
+                    pg = float(np.median(g_ch[fy1:y_img + z, x : x + w][patch_mask]))
+                    pr = float(np.median(r_ch[fy1:y_img + z, x : x + w][patch_mask]))
+                    sand_dist = float(np.linalg.norm([pb - sand_ref_bgr[0], pg - sand_ref_bgr[1], pr - sand_ref_bgr[2]]))
+                    if sand_dist <= 45.0:
+                        continue
             dock = True
             if (x + w * 0.5) >= 210 or (x + w) >= 285:
                 dock_ahead = True
 
     # 2) 冷光高架木桥平台 + 桥柱（强制要求平台区域内部存在高密度建筑边缘，排斥单色岩石/月光）
     if not dock_ahead:
-        edges_all = cv2.Canny(gray, 20, 55)
         upper_f = cv2.blur(fascia_u8.astype(np.float32), (9, 14))
         bf = ((upper_f[16:120] > .56) & (lower_stilt[54:158] > .48)).astype(np.uint8)
         bf[75:, 203:277] = 0
@@ -410,7 +425,9 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
 
     # 木码头与桥柱只存在于非草地海岸（或角色已踩上木桥面时同样必须放行识别）
     if grass < .18 and (sand >= .14 or on_deck):
-        dock, dock_ahead = _dock_visible(h, s, v, b_ch, g_ch, r_ch, gray, right)
+        sand_mask_g = (day_sand | night_sand)[ground]
+        sand_ref = np.median(im[ground][sand_mask_g], axis=0).astype(np.float32) if np.count_nonzero(sand_mask_g) >= 80 else None
+        dock, dock_ahead = _dock_visible(h, s, v, b_ch, g_ch, r_ch, gray, right, sand_ref_bgr=sand_ref)
     else:
         dock, dock_ahead = False, False
 
