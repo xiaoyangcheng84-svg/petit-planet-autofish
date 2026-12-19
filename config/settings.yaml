@@ -97,7 +97,7 @@ bite:
   bobber_drop_px: 10.0
   fused_threshold: 0.62
   confirm_frames: 2
-  max_wait_sec: 22.0
+  max_wait_sec: 10.5
   recast_on_timeout: true
   hook_hold_ms: 160
 

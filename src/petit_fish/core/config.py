@@ -132,7 +132,7 @@ class BiteConfig(BaseModel):
     bobber_drop_px: float = 10.0
     fused_threshold: float = 0.62
     confirm_frames: int = Field(default=2, ge=1, le=6)
-    max_wait_sec: float = 22.0
+    max_wait_sec: float = 10.5
     recast_on_timeout: bool = True
     hook_hold_ms: int = 160
 

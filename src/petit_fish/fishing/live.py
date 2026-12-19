@@ -1,6 +1,7 @@
 """实机钓鱼控制。所有判断依赖当前截图，输入接口也可换成离线回放记录器。"""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import replace
 import logging
 import math
@@ -230,6 +231,8 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
     matched = False
     near_enough = False
     last_is_solid = False
+    last_current: tuple[int, int] | None = None
+    track_hist: deque[tuple[float, tuple[int, int]]] = deque(maxlen=6)
     range_clamped = False
     moves = 0
     previous_drag = None
@@ -273,9 +276,13 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
             if (now-start)*1000 >= cfg.max_hold_ms:
                 break
             current = follow_shadow(frame, target, shoal)
+            last_current = current
             if current is not None:
                 target = current
                 last_seen = now
+                track_hist.append((now, current))
+                while len(track_hist) > 1 and now - track_hist[0][0] > 0.35:
+                    track_hist.popleft()
             if hud != Hud.CAST:
                 continue
             found = cast_marker(frame)
@@ -289,15 +296,36 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
                 continue
             no_marker_frames = 0
             marker = found
+            # 根据最近 0.35s 轨迹估算鱼影游动速度，对移动中的鱼叠加小幅限幅提前量并收紧入圈判据。
+            aim_target = target
+            speed_800 = 0.0
+            if current is not None and len(track_hist) >= 2:
+                t0, p0 = track_hist[0]
+                dt_track = now - t0
+                if dt_track >= 0.06:
+                    vx = (current[0] - p0[0]) / (scale * dt_track)
+                    vy = (current[1] - p0[1]) / (scale * dt_track)
+                    raw_speed = math.hypot(vx, vy)
+                    if 18.0 <= raw_speed <= 220.0:
+                        speed_800 = raw_speed
+                        lead_sec = 0.16
+                        lead_cap = 18.0
+                        lead_len = min(lead_cap, raw_speed * lead_sec)
+                        aim_target = (
+                            round(current[0] + (vx / raw_speed) * lead_len * scale),
+                            round(current[1] + (vy / raw_speed) * lead_len * scale),
+                        )
             # 浮漂图标略高于椭圆中心。以标准画面像素计算偏差和拖动幅度。
-            dx = (target[0]-marker[0])/scale
-            dy = (target[1]-marker[1])/scale - 8
+            dx = (aim_target[0]-marker[0])/scale
+            dy = (aim_target[1]-marker[1])/scale - 8
             dist = math.hypot(dx, dy)
-            inside = (dx/56)**2 + (dy/38)**2 <= 1.
+            rx_lock, ry_lock = (46.0, 31.0) if speed_800 >= 32.0 else (56.0, 38.0)
+            inside = (dx/rx_lock)**2 + (dy/ry_lock)**2 <= 1.
             near_enough = (dx/70)**2 + (dy/50)**2 <= 1.
             is_solid = solid_ring(frame, marker)
             last_is_solid = is_solid
-            locked = inside and now-last_seen < .20 and is_solid
+            # 松手瞬间必须实时看到目标鱼影，禁止沿用已消失的旧坐标盲抛。
+            locked = current is not None and inside and is_solid
             if locked and (now-start)*1000 >= cfg.min_hold_ms:
                 matched = True
                 break
@@ -316,7 +344,7 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
                     stall_steps = 0
                 previous_drag = None
                 if stall_steps >= 7:
-                    if near_enough and is_solid and now-last_seen < .20 and (now-start)*1000 >= cfg.min_hold_ms:
+                    if current is not None and near_enough and is_solid and (now-start)*1000 >= cfg.min_hold_ms:
                         matched = True
                     else:
                         range_clamped = True
@@ -370,7 +398,7 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
                 log.info("抛竿未响应，未识别到低力气数字或提示条，画面=%dx%d", post.width, post.height)
     if not matched:
         # 若浮漂已是实线圈且紧贴鱼影吸引半径边缘（例如近岸最小射程边界），且成功进入已抛竿状态，允许等待咬钩
-        if near_enough and last_is_solid and marker is not None and now-last_seen < .20:
+        if near_enough and last_is_solid and marker is not None and last_current is not None:
             chk = ctx.grab_frame()
             if chk is not None and classify_hud(chk) == Hud.CAST:
                 log.info("实线圈已贴近鱼影吸引圈边缘，保留本次抛竿等待咬钩")

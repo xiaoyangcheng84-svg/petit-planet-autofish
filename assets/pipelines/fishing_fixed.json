@@ -50,7 +50,7 @@
       "custom_recognition": "BiteFusionRecognizer",
       "action": "Custom",
       "custom_action": "HookAndTensionReelAction",
-      "timeout_ms": 22000,
+      "timeout_ms": 10500,
       "rate_limit_ms": 25,
       "next": [
         "HandleSettlement"
