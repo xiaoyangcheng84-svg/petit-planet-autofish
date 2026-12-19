@@ -63,6 +63,20 @@ class TestLoggerCleanup(unittest.TestCase):
             self.assertFalse(old_log.exists())
             self.assertTrue(active_log.exists())
 
+    def test_pier_frames_are_bounded_and_respect_capture_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            frames = DebugFrameArchiver(directory, max_error_files=1)
+            img = np.zeros((360, 640, 3), np.uint8)
+            first = frames.archive_pier("pier", img)
+            os.utime(first, (100, 100))
+            saved = frames.archive_pier("pontoon", img)
+            self.assertFalse(first.exists())
+            self.assertEqual(saved.parent, directory / "pier_triggers")
+            self.assertTrue(saved.exists())
+            frames.save_error = False
+            self.assertIsNone(frames.archive_pier("disabled", img))
+
     def test_archiver_auto_prunes_on_save_and_mb_cap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             log_dir = Path(tmp)

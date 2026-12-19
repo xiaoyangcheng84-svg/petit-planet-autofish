@@ -8,6 +8,16 @@ import numpy as np
 
 
 @dataclass(frozen=True)
+class DockEvidence:
+    branch: str
+    box: tuple[int, int, int, int]  # 未镜像的 480×300 游戏画面
+    shape: str
+    edge_density: float
+    sand_dist: float | None  # 归一化 BGR 色度距离，消除阴影亮度影响
+    ahead: bool
+
+
+@dataclass(frozen=True)
 class PierView:
     angle: float
     bottom: float
@@ -20,6 +30,7 @@ class PierView:
     dock_ahead: bool = True
     on_deck: bool = False
     deck_exit: int = 0
+    evidence: DockEvidence | None = None
 
 
 def _mask_hud(mask: np.ndarray, right: bool, *, mask_quest: bool = True, mask_player: bool = True) -> None:
@@ -168,6 +179,50 @@ def _distinct_parallel_seams(lines: np.ndarray | None) -> int:
     return len(seams)
 
 
+def _platform_shape(gray: np.ndarray, mask: np.ndarray, similar: bool, clipped: bool) -> str:
+    """在木色范围内寻找分离的板缝、桥柱或平台轮廓。波沫的边缘密度也很高。"""
+    segments = cv2.createLineSegmentDetector().detect(gray)[0]
+    if segments is None:
+        return ""
+    height, width = gray.shape
+    x, y, u, v = segments.reshape(-1, 4).T
+    dx, dy = u-x, v-y
+    # 线段须覆盖木材，避免把下方的平行浪线算进来。
+    near = cv2.dilate(mask, np.ones((5, 5), np.uint8))
+    xs = np.linspace(x, u, 7).astype(int).clip(0, width-1)
+    ys = np.linspace(y, v, 7).astype(int).clip(0, height-1)
+    valid = np.count_nonzero(near[ys, xs], axis=0) >= 5
+    beams = valid & (abs(dx) >= 15) & (abs(dy) <= .8*abs(dx))
+    posts = valid & (abs(dy) >= 14) & (abs(dx) <= .36*abs(dy))
+    if posts.any() and np.ptp((x[posts]+u[posts])/2) >= 15:
+        if beams.any() or abs(dy[posts]).max() >= 24:
+            return "posts"
+    if not beams.any():
+        return ""
+    span = abs(dx[beams]).max()/width
+    if not similar and span >= .80 and mask.mean() > .42:
+        return "edge"
+    if clipped and span >= .38 and mask.mean() >= .29:
+        return "partial_edge"
+    if posts.any() and span >= .40:
+        return "corner"
+    # 将两根边线投影到共同的列上，剔除同一条边被分成多段的情况。
+    minimum = min(35, max(16, width*(.33 if similar else .23)))
+    slopes = dy[beams]/dx[beams]
+    left, right = np.minimum(x,u)[beams], np.maximum(x,u)[beams]
+    offsets = y[beams]-x[beams]*slopes
+    for a, c, k, t in zip(left, right, slopes, offsets):
+        parallel = abs(slopes-k) < .14
+        lo, hi = np.maximum(a, left), np.minimum(c, right)
+        gap = abs(offsets-t+(slopes-k)*(lo+hi)/2)
+        if np.any(parallel & (hi-lo >= minimum) & (gap >= 5)):
+            return "seams"
+        # 桥柱会截断木板缝。密集短线应分布在至少三个不同的高度。
+        if parallel.sum() >= 5 and np.unique(np.rint((offsets[parallel]+slopes[parallel]*width/2)/7)).size >= 3:
+            return "planks"
+    return ""
+
+
 def _dock_visible(
     h: np.ndarray,
     s: np.ndarray,
@@ -179,11 +234,8 @@ def _dock_visible(
     right: bool,
     *,
     sand_ref_bgr: np.ndarray | None = None,
-) -> tuple[bool, bool]:
-    """检测浮码头边缘、高架桥柱木平台及蓝色浮筒，返回 (dock_visible, dock_ahead)。
-    在方向对齐坐标中（行进方向恒为右侧 +x），仅当码头/桥柱落在前侧或中央时 dock_ahead=True，
-    避免背向已离开的码头时反向折返撞回桥角。
-    """
+) -> DockEvidence | None:
+    """在方向对齐画面里优先返回行进方向前侧的平台或成排浮筒。"""
     # 扩展近岸青蓝海水色相至 111（覆盖夜间浮筒下方 H≈106 浅水），同时保留高饱和门槛排斥夜空/灰岩/月光
     sea = (h >= 85) & (h <= 111) & (s >= 115) & (v >= 45) & ((b_ch - r_ch) >= 18) & ((g_ch - r_ch) >= 10)
     sea_shadow = (h >= 84) & (h <= 114) & (s >= 85) & (v >= 32) & ((b_ch - r_ch) >= 16)
@@ -223,9 +275,33 @@ def _dock_visible(
     fascia_u8 = (warm_wood | night_wood | cool_fascia).astype(np.uint8)
     _mask_hud(fascia_u8, right, mask_quest=False, mask_player=False)
 
-    dock = False
-    dock_ahead = False
+    best = None
     edges_all = cv2.Canny(gray, 20, 55)
+
+    def platform(branch, mask, x, y, w, z):
+        # 两种平台判据都可能命中海上通知。两条路径共用遮挡和结构检查。
+        if (x < 24 or x+w > 456) and 52 <= y <= 105 and z <= 34:
+            if sea[y-22:y-6, x:x+w].mean() > .65:
+                return None
+        top, bottom = max(0, y-18), min(300, y+z+12)
+        roi = np.s_[top:bottom, max(0,x-10):x+w+10]
+        edge = float(edges_all[roi].mean()/255.)
+        if branch == "cool_fascia" and edge < .085:
+            return None
+        wood = mask[roi]
+        dist = None
+        if sand_ref_bgr is not None and np.count_nonzero(wood) >= 40:
+            tint = np.array([np.median(c[roi][wood > 0]) for c in (b_ch, g_ch, r_ch)])
+            dist = float(np.linalg.norm(tint/max(1., tint.sum()) - sand_ref_bgr/max(1., sand_ref_bgr.sum())))
+        similar = dist is not None and dist <= .065
+        # 同一平台在两个巡逻方向上使用一致的原画面像素顺序。
+        clipped = (x == 0 or x+w == 480) and edge >= .18
+        shape = (_platform_shape(gray[roi], wood, similar, clipped) if right else
+                 _platform_shape(cv2.flip(gray[roi], 1), cv2.flip(wood, 1), similar, clipped))
+        if not shape:
+            return None
+        box = (int(x if right else 480-x-w), int(y), int(w), int(z))
+        return DockEvidence(branch, box, shape, edge, dist, bool(x+w*.5 >= 210 or x+w >= 285))
 
     # 1) 木平台边缘紧邻下方海水，或高架桥柱平台下方 38px 处为阴影水带
     upper = cv2.blur(wood_u8.astype(np.float32), (9, 14))
@@ -240,72 +316,62 @@ def _dock_visible(
     for x, y, w, z, area in cv2.connectedComponentsWithStats(border)[2][1:]:
         if 40 <= w <= 315 and z < 1.65 * w and area >= 4 * w:
             y_img = y + 22
-            # 屏幕边缘紧贴的细长棕色通知横幅会完全浮在海上，顶边紧邻蓝水。
-            if (x < 24 or x + w > 456) and 52 <= y_img <= 105 and z <= 34:
-                top_band = sea[max(0, y_img - 22) : max(1, y_img - 6), x : x + w]
-                if top_band.size and float(top_band.mean()) > .65:
-                    continue
-            # 排斥弯曲海滩拐角：若候选区域缺少木板/栏杆/桥柱纹理 (edge_density < 0.085)
-            # 且颜色与脚下沙滩几乎一致，则只是探入海面的光滑沙岬角，不能误判为码头折返。
-            fy1, fy2 = max(0, y_img - 16), min(300, y_img + z + 16)
-            edge_density = float(edges_all[fy1:fy2, x : x + w].mean() / 255.0)
-            if edge_density < 0.085 and sand_ref_bgr is not None:
-                patch_mask = wood_u8[fy1:y_img + z, x : x + w] > 0
-                if np.count_nonzero(patch_mask) >= 40:
-                    pb = float(np.median(b_ch[fy1:y_img + z, x : x + w][patch_mask]))
-                    pg = float(np.median(g_ch[fy1:y_img + z, x : x + w][patch_mask]))
-                    pr = float(np.median(r_ch[fy1:y_img + z, x : x + w][patch_mask]))
-                    sand_dist = float(np.linalg.norm([pb - sand_ref_bgr[0], pg - sand_ref_bgr[1], pr - sand_ref_bgr[2]]))
-                    if sand_dist <= 45.0:
-                        continue
-            dock = True
-            if (x + w * 0.5) >= 210 or (x + w) >= 285:
-                dock_ahead = True
+            kind = "border_near" if border_near[y:y+z,x:x+w].any() else "border_stilt"
+            hit = platform(kind, wood_u8, x, y_img, w, z)
+            if hit:
+                if hit.ahead:
+                    return hit
+                best = hit
 
-    # 2) 冷光高架木桥平台 + 桥柱（强制要求平台区域内部存在高密度建筑边缘，排斥单色岩石/月光）
-    if not dock_ahead:
-        upper_f = cv2.blur(fascia_u8.astype(np.float32), (9, 14))
-        bf = ((upper_f[16:120] > .56) & (lower_stilt[54:158] > .48)).astype(np.uint8)
-        bf[75:, 203:277] = 0
-        bf = cv2.morphologyEx(bf, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        # 竖直桥柱会每隔 35~55px 切开冷光横梁，横向闭合以连接被桥柱打断的同一条木平台边沿
-        bf = cv2.morphologyEx(bf, cv2.MORPH_CLOSE, np.ones((3, 21), np.uint8))
-        for x, y, w, z, area in cv2.connectedComponentsWithStats(bf)[2][1:]:
-            if 55 <= w <= 340 and z < 1.5 * w and area >= 4 * w:
-                fy1, fy2 = max(0, y + 4), min(300, y + 16 + z + 16)
-                if float(edges_all[fy1:fy2, x : x + w].mean() / 255.0) >= 0.085:
-                    dock = True
-                    if (x + w * 0.5) >= 210 or (x + w) >= 285:
-                        dock_ahead = True
-                    break
+    # 2) 冷光平台可能被间隔排列的立柱分割。
+    upper_f = cv2.blur(fascia_u8.astype(np.float32), (9, 14))
+    bf = ((upper_f[16:120] > .56) & (lower_stilt[54:158] > .48)).astype(np.uint8)
+    bf[75:, 203:277] = 0
+    bf = cv2.morphologyEx(bf, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    # 竖直桥柱会每隔 35~55px 切开冷光横梁，横向闭合以连接被桥柱打断的同一条木平台边沿
+    bf = cv2.morphologyEx(bf, cv2.MORPH_CLOSE, np.ones((3, 21), np.uint8))
+    for x, y, w, z, area in cv2.connectedComponentsWithStats(bf)[2][1:]:
+        if 55 <= w <= 340 and z < 1.5 * w and area >= 4 * w:
+            hit = platform("cool_fascia", fascia_u8, x, y+16, w, z)
+            if hit:
+                if hit.ahead:
+                    return hit
+                best = hit
 
     # 3) 侧面成排蓝色浮筒（上下分别贴近木平台与海水）
-    if not dock_ahead:
-        blocks = (
-            (h >= 102) & (h <= 123) & (v >= 18) & (v < 166) & (s >= 108) & (s <= 240)
-        ).astype(np.uint8)
-        blocks[:32] = blocks[260:] = 0
-        blocks[115:210, 203:277] = 0
-        blocks = cv2.morphologyEx(blocks, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        found = []
-        for x, y, w, z, area in cv2.connectedComponentsWithStats(blocks)[2][1:]:
-            if not (15 <= w <= 95 and 9 <= z <= 48 and 0.90 <= w / z <= 4.2 and area > .30 * w * z):
+    blocks = (
+        (h >= 102) & (h <= 123) & (v >= 18) & (v < 166) & (s >= 108) & (s <= 240)
+    ).astype(np.uint8)
+    blocks[:32] = blocks[260:] = 0
+    blocks[115:210, 203:277] = 0
+    blocks = cv2.morphologyEx(blocks, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    found = []
+    for x, y, w, z, area in cv2.connectedComponentsWithStats(blocks)[2][1:]:
+        if not (15 <= w <= 95 and 9 <= z <= 48 and 0.90 <= w / z <= 4.2 and area > .30 * w * z):
+            continue
+        if wood_b[max(0, y - 20) : y, x : x + w].mean() < .20:
+            continue
+        # 拐角湿沙上的泡沫常有蓝色侧邻，但下方很快转为陆地。每个浮筒
+        # 都须有连续水面承托，避免单个浪花和远处无关色块拼成一对。
+        water = sea[y+z+3:y+z+30, max(0,x-18):x+w+18]
+        if not water.size or water.mean() < .30:
+            continue
+        cx, cy = x + w / 2, y + z / 2
+        for a, b, cw, ch in found:
+            u, t = a+cw/2, b+ch/2
+            if not (22 <= abs(cx-u) <= 125 and abs(cy-t) <= .65*abs(cx-u)+8
+                    and max(w,cw) <= 2.5*min(w,cw) and max(z,ch) <= 2*min(z,ch)):
                 continue
-            if wood_b[max(0, y - 20) : y, x : x + w].mean() < .20:
-                continue
-            sea_below = sea[y + z : min(300, y + z + 22), x : x + w].mean() if y + z < 300 else 0.0
-            sea_side = sea[y : y + z, min(479, x + w) : min(480, x + w + 22)].mean()
-            if sea_below < .16 and sea_side < .18:
-                continue
-            cx, cy = x + w / 2, y + z / 2
-            if any(22 <= abs(cx - u) <= 125 and abs(cy - t) <= .65 * abs(cx - u) + 8 for u, t in found):
-                dock = True
-                if max(cx, max(u for u, _ in found)) >= 215:
-                    dock_ahead = True
-                break
-            found.append((cx, cy))
-
-    return dock, dock_ahead
+            left, top = min(a,x), min(b,y)
+            width, height = max(a+cw,x+w)-left, max(b+ch,y+z)-top
+            edge = float(edges_all[top:top+height, left:left+width].mean()/255.)
+            box = (int(left if right else 480-left-width), int(top), int(width), int(height))
+            hit = DockEvidence("pontoon", box, "pair", edge, None, bool(max(cx,u) >= 215))
+            if hit.ahead:
+                return hit
+            best = hit
+        found.append((x,y,w,z))
+    return best
 
 
 def _detect_on_deck(
@@ -427,11 +493,13 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
     if grass < .18 and (sand >= .14 or on_deck):
         sand_mask_g = (day_sand | night_sand)[ground]
         sand_ref = np.median(im[ground][sand_mask_g], axis=0).astype(np.float32) if np.count_nonzero(sand_mask_g) >= 80 else None
-        dock, dock_ahead = _dock_visible(h, s, v, b_ch, g_ch, r_ch, gray, right, sand_ref_bgr=sand_ref)
+        evidence = _dock_visible(h, s, v, b_ch, g_ch, r_ch, gray, right, sand_ref_bgr=sand_ref)
     else:
-        dock, dock_ahead = False, False
+        evidence = None
+    dock = evidence is not None
+    dock_ahead = dock and evidence.ahead
 
-    empty = PierView(0., 0., sand, grass, False, sea, exit_side, dock, dock_ahead, on_deck, deck_exit)
+    empty = PierView(0., 0., sand, grass, False, sea, exit_side, dock, dock_ahead, on_deck, deck_exit, evidence)
     if sand >= .24 and grass < .12 and (tracking or sea > .009):
         lit = _lit_ramp(b_ch, g_ch, r_ch, h)
         if lit is not None:
@@ -448,6 +516,7 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
                 dock_ahead,
                 on_deck,
                 deck_exit,
+                evidence,
             )
 
     # 严格要求暖木色（R > G > B 且排除海面青绿反光），防止黄昏夕阳水波纹误判为木栈桥板缝
@@ -516,7 +585,19 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
             break
     else:
         return empty
-    angle = float(np.median(angles[good])) * (1 if right else -1)
+    # 密集沙粒和碎浪的散点也会被霍夫变换串成板缝。复核通过该列的连续边缘。
+    angle = float(np.median(angles[good]))
+    left = max(0, col-65)
+    patch = gray[max(0, top-8):bottom+8, left:col+66]
+    lines = cv2.createLineSegmentDetector().detect(patch)[0]
+    if lines is None:
+        return empty
+    x1, y1, x2, y2 = lines.reshape(-1, 4).T
+    slope = np.tan(np.deg2rad(angle))
+    valid = (abs(x2-x1) >= 23) & (abs(y2-y1-slope*(x2-x1)) <= .16*abs(x2-x1))
+    if valid.sum() < 2 or np.ptp((y1-slope*x1)[valid]) < 12:
+        return empty
+    angle *= 1 if right else -1
     return PierView(
         angle,
         float(np.max(levels) / 300),
@@ -529,4 +610,5 @@ def inspect_pier(image: np.ndarray, right: bool, *, tracking: bool = False) -> P
         dock_ahead,
         on_deck,
         deck_exit,
+        evidence,
     )

@@ -59,6 +59,7 @@ def prune_logs_and_frames(
 
     _prune_png_dir(log_dir / "on_error", max_error_files)
     _prune_png_dir(log_dir / "on_hit", max_error_files)
+    _prune_png_dir(log_dir / "pier_triggers", max_error_files)
     _prune_png_dir(log_dir / "snapshots", max_snapshot_files)
 
     if max_log_days > 0:
@@ -214,6 +215,13 @@ class DebugFrameArchiver:
         if not self.save_error or image is None or image.size == 0:
             return None
         return self._save(self.error_dir, tag, image)
+
+    def archive_pier(self, tag: str, image: np.ndarray) -> Path | None:
+        """保存检测器实际用到的尺寸和原始方向，回放时无须再缩放。"""
+        if not self.save_error or image is None or image.size == 0:
+            return None
+        sample = cv2.resize(image, (480, 300), interpolation=cv2.INTER_AREA)
+        return self._save(self.log_dir / "pier_triggers", tag, sample)
 
     def archive_hit(self, tag: str, image: np.ndarray) -> Path | None:
         if not self.save_hit or image is None or image.size == 0:

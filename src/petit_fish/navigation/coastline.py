@@ -303,7 +303,21 @@ class CoastlineVisualNavigator:
         if pause_sec > 0.0:
             self._last_turn = max(self._last_turn, time.perf_counter() + pause_sec)
 
-    def _turn_back(self, *, bridge: bool, view: PierView | None = None) -> bool:
+    @staticmethod
+    def _same_bridge(prev: PierView, view: PierView) -> bool:
+        """停步后复核同一位置。两处交替闪烁的浪花不能凑成两帧码头。"""
+        a, b = prev.evidence, view.evidence
+        if a and b and a.ahead and b.ahead:
+            x, y, w, h = a.box
+            u, v, width, height = b.box
+            dx = min(x+w, u+width) - max(x, u)
+            dy = min(y+h, v+height) - max(y, v)
+            if dx >= .34*min(w, width) and dy+6 >= .30*min(h, height):
+                return True
+        return bool((prev.visible and view.visible) or (prev.on_deck and view.on_deck)
+                    or (prev.rail_exit and prev.rail_exit == view.rail_exit))
+
+    def _turn_back(self, *, bridge: bool, view: PierView | None = None, frame: Frame | None = None) -> bool:
         """保持面海镜头，只反转沿岸移动方向。松开上一段的前进和冲刺键。"""
         self._release_keys()
         self._reset_motion()
@@ -345,8 +359,22 @@ class CoastlineVisualNavigator:
                 )
                 if ok
             ]
-            logger.info("看到桥或码头(%s sand=%.0f%% grass=%.0f%%)，沿原岸折返 %s",
-                        "+".join(tags) or "pier", view.sand*100, view.grass*100, side)
+            detail = ""
+            evidence = view.evidence if view.dock_ahead else None
+            if evidence:
+                dist = "-" if evidence.sand_dist is None else f"{evidence.sand_dist:.3f}"
+                detail = (f" branch={evidence.branch} box={evidence.box} shape={evidence.shape}"
+                          f" edge_density={evidence.edge_density:.3f} sand_dist={dist}")
+            if frame is not None:
+                try:
+                    tag = evidence.branch if evidence else "_".join(tags)
+                    path = self.context.archiver.archive_pier(tag, frame.image)
+                    if path:
+                        detail += f" frame={path.name}"
+                except (OSError, cv2.error) as exc:
+                    logger.warning("折返截图保存失败，继续巡岸 %s", exc)
+            logger.info("看到桥或码头(%s sand=%.0f%% grass=%.0f%%)，沿原岸折返 %s%s",
+                        "+".join(tags) or "pier", view.sand*100, view.grass*100, side, detail)
         else:
             logger.info("%s，沿原岸折返 %s", "看到桥或码头" if bridge else "靠岸反复受阻", side)
         now = time.perf_counter()
@@ -1004,7 +1032,7 @@ class CoastlineVisualNavigator:
         moving_strafe = False
         sprinting = False
         adjust_key: str | None = None
-        pier_streak = 0
+        first_pier: PierView | None = None
         fish_streak = 0
         last_fish_pt: tuple[int, int] | None = None
 
@@ -1025,27 +1053,28 @@ class CoastlineVisualNavigator:
                         logger.info("等待持竿主界面，地图或其他界面不操作")
                     return False
 
-                # 木桥是巡逻终点。第一帧停步，第二帧确认后直接沿来路折返。
+                # 首帧停步，复核同一处桥梁后沿来路折返。
                 view = None
                 if self.context.is_live:
-                    view = inspect_pier(frame.image, self.direction == "clockwise", tracking=bool(pier_streak))
+                    view = inspect_pier(frame.image, self.direction == "clockwise", tracking=first_pier is not None)
                     if self._bridge_pending(view, now, moving_strafe and self._last_status in ("COAST_RUN", "COAST_SLIDE")):
                         self._release_keys()
                         self._reset_motion()
                         moving_strafe = sprinting = False
                         adjust_key = last_fish_pt = None
                         fish_streak = 0
-                        if not pier_streak:
-                            pier_streak = 1
+                        if first_pier is None:
+                            first_pier = view
                             if not self.context.wait_interruptible(.11):
                                 return False
                             continue
-                        pier_streak = 0
-                        if not self._turn_back(bridge=True, view=view):
-                            return False
-                        strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
-                        continue
-                    pier_streak = 0
+                        if self._same_bridge(first_pier, view):
+                            first_pier = None
+                            if not self._turn_back(bridge=True, view=view, frame=frame):
+                                return False
+                            strafe_key = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
+                            continue
+                    first_pier = None
 
                 if self.context.is_live and low_stamina_hud(frame) and can_eat(self.context):
                     self._release_keys()

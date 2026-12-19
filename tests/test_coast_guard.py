@@ -545,6 +545,61 @@ class TestCoastGuard(unittest.TestCase):
             self.assertFalse(v.on_deck, f"right={right} 白天橙色沙滩与浪纹绝不可误判 on_deck")
             self.assertFalse(self.nav._bridge_ahead(v))
 
+    def test_blue_foam_needs_water_under_both_pontoons(self):
+        img = np.full((300, 480, 3), (145, 98, 15), np.uint8)
+        img[170:] = (68, 56, 86)
+        for x in (320, 365):
+            img[205:221, x:x+22] = (109, 67, 35)
+            img[205:221, x+22:x+40] = (145, 98, 15)
+        for right in (True, False):
+            scene = img.copy() if right else cv2.flip(img, 1)
+            self.assertFalse(inspect_pier(scene, right).dock)
+        img[222:260, 300:423] = (145, 98, 15)
+        v = inspect_pier(img, True)
+        self.assertTrue(v.dock_ahead)
+        self.assertEqual(v.evidence.branch, "pontoon")
+        self.assertEqual(v.evidence.box, (320, 205, 67, 16))
+        self.assertFalse(inspect_pier(img, False).dock_ahead)
+
+    def test_noisy_lit_sand_bends_with_surf(self):
+        # 脚下处于阴影，亮沙岬角夹杂颗粒与碎浪。旧版会误报码头或坡道。
+        for sand, light, noise in (((68,56,86), 1.65, 8), ((65,118,175), .7, 16),
+                                   ((65,118,175), 1., 8), ((65,118,175), 1.35, 16)):
+            im = np.full((300,480,3), (140,100,10), np.uint8)
+            im[190:] = sand
+            im[190:, :196] = (49,37,17)
+            mask = np.zeros((300,480), np.uint8)
+            cv2.ellipse(mask, (446,81), (127,58), 0, 0, 360, 1, -1)
+            rng = np.random.default_rng(0)
+            delta = rng.normal(0, noise, (mask.sum(),1))
+            im[mask>0] = np.clip(np.array(sand)*light + delta, 0, 255).astype(np.uint8)
+            for x in range(320,480,4):
+                y = round(81 + 58*np.sqrt(1-((x-446)/127)**2))
+                cv2.circle(im, (x,y+int(rng.integers(-5,6))), int(rng.integers(1,5)), (173,150,114), -1)
+            for frame, right in ((im,True), (cv2.flip(im,1),False)):
+                with self.subTest(sand=sand, light=light, right=right):
+                    v = inspect_pier(frame, right)
+                    self.assertFalse(v.dock)
+                    self.assertFalse(self.nav._bridge_ahead(v))
+
+    def test_confirm_same_platform_and_record_only_confirming_frame(self):
+        def platform(x):
+            im = np.full((300,480,3), (150,105,6), np.uint8)
+            im[185:] = (60,43,69)
+            im[42:89,x:x+80] = (83,115,157)
+            return Frame(im)
+        a, b, c = platform(215), platform(365), platform(368)
+        first, second, third = [inspect_pier(f.image, True) for f in (a,b,c)]
+        self.assertFalse(self.nav._same_bridge(first, second))
+        self.assertTrue(self.nav._same_bridge(second, third))
+        self.ctx.is_live = True
+        self.ctx.skip_fish_until = 0.
+        self.ctx.grab_frame.side_effect = [b, c, None]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY):
+            self.nav.patrol_step_until_fish()
+        self.assertEqual(self.nav.direction, "ccw")
+        self.ctx.archiver.archive_pier.assert_called_once_with(third.evidence.branch, c.image)
+
     def test_smooth_curved_sand_corner_never_triggers_dock(self):
         # 复现实机拐角折返：平滑探入海面的夜间紫沙与白天暖沙拐角，颜色与脚下沙滩一致且无木板/桥柱纹理，绝不可误判为码头
         cases = (
