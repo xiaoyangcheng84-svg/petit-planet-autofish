@@ -47,7 +47,9 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
     gain = cfg.yaw_px_per_deg * 90
     previous_dx = 0
     attempts = 0
-    for step in range(18):
+    hud_misses = 0
+    max_steps = 22
+    for step in range(max_steps):
         if ctx.is_stopped():
             return None
         if step == 0 and use_current:
@@ -56,8 +58,18 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
             if not ctx.wait_interruptible(.070 if previous_dx else .04):
                 return None
             frame = ctx.grab_frame()
-        if frame is None or classify_hud(frame) != Hud.READY:
+        if frame is None:
+            log.info("停步复核抓帧失败，放弃当前目标")
             return None
+        hud = classify_hud(frame)
+        if hud != Hud.READY:
+            # 容忍极短暂的 Hud.UNKNOWN 闪烁（最多 2 帧），但地图/收线/已抛竿立即退出
+            if hud == Hud.UNKNOWN and hud_misses < 2:
+                hud_misses += 1
+                continue
+            log.info("停步复核界面状态变化(%s)，放弃当前目标", hud.name)
+            return None
+        hud_misses = 0
         expected_x = target[0] - previous_dx * frame.width / gain
         fish = _find_fish(ctx, frame).detail.get("candidates", [])
         # 不同鼠标灵敏度下的镜头位移差异很大。匹配上次位置到预测位置这段区间。
@@ -66,24 +78,35 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         valid = [f for f in fish if lo-pad < f.center[0] < hi+pad
                  and abs(f.center[1]-target[1]) < frame.height*.105
                  and (ctx.target_fish is None or f.is_gold == ctx.target_fish.is_gold)]
-        # 转镜时远鱼会上移到常规 ROI 上沿以外。仅在已锁定的轨迹附近追踪，
-        # 不扩大全屏寻鱼范围，也不把上一帧坐标当作本帧结果。
-        if not valid and ctx.target_fish is not None and target[1] <= frame.height*.235:
+        # 主检测因浪花、转镜上沿截断或暗核短暂闪烁漏检时，在已锁定轨迹附近用局部跟踪续锁同一条鱼，
+        # 不扩大全屏寻鱼范围，也不把上一帧旧坐标当作本帧结果。
+        if not valid and ctx.target_fish is not None:
+            y_lo = frame.height * .075
+            y_hi = frame.height * (0.26 if target[1] <= frame.height * .235 else 0.62)
             for x in (expected_x, (expected_x+target[0])/2, target[0]):
-                if not frame.width*.24 < x < frame.width*.84:
+                if not frame.width*.03 < x < frame.width*.97:
+                    continue
+                if target[1] <= frame.height * .235 and not (frame.width*.24 < x < frame.width*.84):
                     continue
                 pt = follow_shadow(frame, (round(x), target[1]), ctx.target_fish.label == "shoal")
-                if pt is None or not frame.height*.075 <= pt[1] <= frame.height*.26:
+                if pt is None or not (y_lo <= pt[1] <= y_hi):
+                    continue
+                if not (lo - pad < pt[0] < hi + pad) or abs(pt[1] - target[1]) >= frame.height * .12:
                     continue
                 if pt[0] > frame.width*.60 and pt[1] < frame.height*.117:
                     continue
                 box = ctx.target_fish.box
                 tracked = PixelRect(pt[0]-box.w//2, pt[1]-box.h//2, box.w, box.h)
                 valid.append(replace(ctx.target_fish, box=tracked))
-                log.info("转镜时在搜索区上沿重新锁定鱼影 %s", pt)
+                if target[1] <= frame.height * .235:
+                    log.info("转镜时在搜索区上沿重新锁定鱼影 %s", pt)
+                else:
+                    log.debug("停步复核局部追踪续锁鱼影 %s", pt)
                 break
         if not valid:
-            if attempts >= 2:
+            if attempts >= 4:
+                log.info("停步复核连续丢影(%d 帧) target=%s expected_x=%.0f gain=%.0f",
+                         attempts + 1, target, expected_x, gain)
                 return None
             attempts += 1
             continue
@@ -100,7 +123,8 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
         # 将目标收拢到镜头中轴附近，避免角色朝向偏角导致落点圈够不到侧边鱼影。
         # 很近的目标进入角色遮罩会消失，中远距离则保留更大的左右拖动余量。
         tolerance = .075 if target[1] > frame.height*.415 else .033
-        if ctx.config.mode in (FishingMode.FIXED, FishingMode.PATROL) and target[1] > frame.height*.43:
+        near_side = ctx.config.mode in (FishingMode.FIXED, FishingMode.PATROL) and target[1] > frame.height*.43
+        if near_side:
             # 近鱼若转到画面正中就会被角色遮住，留出侧向拖竿的余量。
             error = math.copysign(max(0., abs(error)-.105), error)
             tolerance = .035
@@ -108,7 +132,16 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
             if step:
                 log.info("抛竿转镜完成 步数=%d 水平偏差=%+.1f%%", step, error*100)
             return target
-        if not ctx.config.cast.aim_before_cast or step == 17:
+        if not ctx.config.cast.aim_before_cast:
+            log.info("停步复核水平偏差过大(%.1f%%)且未开启转镜，放弃当前目标", error*100)
+            return None
+        if step == max_steps - 1:
+            final_tol = .15 if near_side else max(tolerance * 2.0, .095)
+            if abs(error) <= final_tol:
+                log.info("抛竿转镜达到步数上限，偏差可接受 步数=%d 水平偏差=%+.1f%%", step, error*100)
+                return target
+            log.info("停步复核转镜超步数(%d) target=%s 偏差=%+.1f%% gain=%.0f",
+                     step + 1, target, error*100, gain)
             return None
         # 初次小步试探，避免高灵敏度时转过头而丢失边缘鱼影。
         # 仅在试探后观测到低灵敏度时放大步幅，每步均重新匹配目标。
