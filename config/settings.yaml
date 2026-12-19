@@ -126,8 +126,8 @@ tension:
   pulse_off_max_ms: 85
   max_continuous_hold_ms: 6000
   forced_relief_ms: 110
-  red_tap_ms: 55       # 红线短按时长，毫秒（白/黄线持续长按，仅红线短按）
-  red_gap_ms: 110      # 红线刚出现或每次短按松开后的泄力间隔，毫秒
+  red_tap_ms: 45       # 红线短按时长，毫秒（白/黄线持续长按，仅红线短按）
+  red_gap_ms: 75       # 红线刚出现或每次短按松开后的泄力间隔，毫秒
   poll_interval_ms: 20
   max_reel_sec: 90.0   # 大型鱼可能在 45 秒时仍在拉线，保留 F10 和失焦停止保护
   finish_quiet_sec: 3.2

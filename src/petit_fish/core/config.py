@@ -158,8 +158,8 @@ class TensionConfig(BaseModel):
     pulse_off_max_ms: int = 85
     max_continuous_hold_ms: int = 6000
     forced_relief_ms: int = 110
-    red_tap_ms: int = Field(default=55, ge=20, le=120)
-    red_gap_ms: int = Field(default=110, ge=60, le=500)
+    red_tap_ms: int = Field(default=45, ge=20, le=120)
+    red_gap_ms: int = Field(default=75, ge=60, le=500)
     poll_interval_ms: int = 20
     max_reel_sec: float = 45.0
     finish_quiet_sec: float = 3.2

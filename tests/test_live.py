@@ -357,13 +357,14 @@ class TestLive(unittest.TestCase):
         white = TensionSample(0., 0., 0., 0., TensionZone.SAFE, 0)
         self.assertEqual(ctrl.step_live(white, .9).command, ReelCommand.HOLD)
         self.assertEqual(ctrl.step_live(yellow, .95).command, ReelCommand.HOLD)
-        for t in [1., 1.05, 1.10]:
+        gap = ctrl.config.red_gap_ms / 1000.0
+        for t in [1., 1. + gap * 0.4, 1. + gap * 0.8]:
             self.assertEqual(ctrl.step_live(red, t).command, ReelCommand.RELEASE)
-        self.assertEqual(ctrl.step_live(red, 1.13).command, ReelCommand.TAP)
+        self.assertEqual(ctrl.step_live(red, 1. + gap + 0.01).command, ReelCommand.TAP)
         ctrl.tap_released(1.21)
         # 红线期间单帧丢色 (unknown) 保持泄力不误长按，随后红线继续短按
-        self.assertEqual(ctrl.step_live(unknown, 1.30).command, ReelCommand.RELEASE)
-        self.assertEqual(ctrl.step_live(red, 1.34).command, ReelCommand.TAP)
+        self.assertEqual(ctrl.step_live(unknown, 1.21 + gap + 0.01).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(red, 1.21 + gap + 0.02).command, ReelCommand.TAP)
         # 鱼线退回黄线或白线时立即停止短按并恢复持续长按
         self.assertEqual(ctrl.step_live(yellow, 1.38).command, ReelCommand.HOLD)
         self.assertEqual(ctrl.step_live(white, 1.40).command, ReelCommand.HOLD)
