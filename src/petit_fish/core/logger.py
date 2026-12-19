@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from pathlib import Path
 import sys
@@ -28,10 +28,94 @@ class _EventBusLogHandler(logging.Handler):
         )
 
 
+def prune_logs_and_frames(
+    log_dir: Path,
+    *,
+    max_error_files: int = 60,
+    max_snapshot_files: int = 60,
+    max_log_days: int = 7,
+    max_archive_mb: int = 300,
+    keep_log: Path | None = None,
+) -> int:
+    """自动清理旧日志与多余截屏，防止挂机长期运行占满磁盘。返回删除文件数。"""
+    if not log_dir.exists():
+        return 0
+    removed = 0
+
+    def _prune_png_dir(directory: Path, limit: int) -> None:
+        nonlocal removed
+        if limit <= 0 or not directory.exists():
+            return
+        files = sorted(
+            (p for p in directory.glob("*.png") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+        )
+        for old in files[: max(0, len(files) - limit)]:
+            try:
+                old.unlink()
+                removed += 1
+            except OSError:
+                pass
+
+    _prune_png_dir(log_dir / "on_error", max_error_files)
+    _prune_png_dir(log_dir / "on_hit", max_error_files)
+    _prune_png_dir(log_dir / "snapshots", max_snapshot_files)
+
+    if max_log_days > 0:
+        cutoff = datetime.now() - timedelta(days=max_log_days)
+        active = keep_log.resolve() if keep_log is not None else None
+        for log_file in log_dir.glob("petit_fish_*.log"):
+            if not log_file.is_file():
+                continue
+            if active is not None and log_file.resolve() == active:
+                continue
+            try:
+                mtime = datetime.fromtimestamp(log_file.stat().st_mtime)
+                if mtime < cutoff:
+                    log_file.unlink()
+                    removed += 1
+            except OSError:
+                pass
+
+    if max_archive_mb > 0:
+        cap_bytes = max_archive_mb * 1024 * 1024
+        all_files = [p for p in log_dir.rglob("*") if p.is_file()]
+        total = 0
+        for p in all_files:
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+        if total > cap_bytes:
+            # 优先删除最旧的 PNG 截屏，绝不误删当天运行日志
+            pngs = sorted(
+                (p for p in all_files if p.suffix.lower() == ".png"),
+                key=lambda p: p.stat().st_mtime,
+            )
+            for old in pngs:
+                if total <= cap_bytes:
+                    break
+                try:
+                    sz = old.stat().st_size
+                    old.unlink()
+                    total -= sz
+                    removed += 1
+                except OSError:
+                    pass
+
+    return removed
+
+
 def setup_logging(
     log_dir: Path,
     level: str = "INFO",
     event_bus: EventBus | None = None,
+    *,
+    auto_cleanup: bool = True,
+    max_error_files: int = 60,
+    max_snapshot_files: int = 60,
+    max_log_days: int = 7,
+    max_archive_mb: int = 300,
 ) -> logging.Logger:
     """初始化全局日志记录器（控制台 + 按天文件 + 可选 GUI 事件流）。"""
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -56,6 +140,17 @@ def setup_logging(
         logger.addHandler(stream_handler)
 
     log_file = log_dir / f"petit_fish_{datetime.now().strftime('%Y%m%d')}.log"
+    if auto_cleanup:
+        removed = prune_logs_and_frames(
+            log_dir,
+            max_error_files=max_error_files,
+            max_snapshot_files=max_snapshot_files,
+            max_log_days=max_log_days,
+            max_archive_mb=max_archive_mb,
+            keep_log=log_file,
+        )
+    else:
+        removed = 0
     file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
@@ -65,18 +160,36 @@ def setup_logging(
         bus_handler.setFormatter(formatter)
         logger.addHandler(bus_handler)
 
+    if removed:
+        logger.info("已自动清理 %d 个过期日志或历史截屏", removed)
+
     return logger
 
 
 class DebugFrameArchiver:
-    """保存异常帧与命中帧，便于像 MAA 一样离线复盘调参。"""
+    """保存异常帧与命中帧，便于像 MAA 一样离线复盘调参，并按上限自动清理旧图。"""
 
-    def __init__(self, log_dir: Path, save_error: bool = True, save_hit: bool = False) -> None:
+    def __init__(
+        self,
+        log_dir: Path,
+        save_error: bool = True,
+        save_hit: bool = False,
+        *,
+        auto_cleanup: bool = True,
+        max_error_files: int = 60,
+        max_snapshot_files: int = 60,
+        max_archive_mb: int = 300,
+    ) -> None:
+        self.log_dir = log_dir
         self.error_dir = log_dir / "on_error"
         self.hit_dir = log_dir / "on_hit"
         self.snapshot_dir = log_dir / "snapshots"
         self.save_error = save_error
         self.save_hit = save_hit
+        self.auto_cleanup = auto_cleanup
+        self.max_error_files = max_error_files
+        self.max_snapshot_files = max_snapshot_files
+        self.max_archive_mb = max_archive_mb
 
     def _save(self, directory: Path, tag: str, image: np.ndarray, meta: dict[str, Any] | None = None) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
@@ -87,6 +200,14 @@ class DebugFrameArchiver:
         ok, buf = cv2.imencode(".png", image)
         if ok:
             path.write_bytes(buf.tobytes())
+            if self.auto_cleanup:
+                prune_logs_and_frames(
+                    self.log_dir,
+                    max_error_files=self.max_error_files,
+                    max_snapshot_files=self.max_snapshot_files,
+                    max_log_days=0,
+                    max_archive_mb=self.max_archive_mb,
+                )
         return path
 
     def archive_error(self, tag: str, image: np.ndarray) -> Path | None:

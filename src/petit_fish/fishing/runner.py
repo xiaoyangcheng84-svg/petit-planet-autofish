@@ -44,11 +44,24 @@ class FishingSessionRunner:
         self._enable_hotkeys = enable_hotkeys
 
         log_dir = resolve_project_path(config.debug.log_dir, self.project_root)
-        setup_logging(log_dir, level=config.debug.log_level, event_bus=self.event_bus)
+        setup_logging(
+            log_dir,
+            level=config.debug.log_level,
+            event_bus=self.event_bus,
+            auto_cleanup=config.debug.auto_cleanup,
+            max_error_files=config.debug.max_error_files,
+            max_snapshot_files=config.debug.max_snapshot_files,
+            max_log_days=config.debug.max_log_days,
+            max_archive_mb=config.debug.max_archive_mb,
+        )
         self.archiver = DebugFrameArchiver(
             log_dir,
             save_error=config.debug.save_error_frames,
             save_hit=config.debug.save_hit_frames,
+            auto_cleanup=config.debug.auto_cleanup,
+            max_error_files=config.debug.max_error_files,
+            max_snapshot_files=config.debug.max_snapshot_files,
+            max_archive_mb=config.debug.max_archive_mb,
         )
 
         self.window_manager = WindowManager(config.window)

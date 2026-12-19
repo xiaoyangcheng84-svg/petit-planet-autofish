@@ -236,6 +236,11 @@ class DebugConfig(BaseModel):
     save_hit_frames: bool = False
     draw_overlay: bool = True
     log_level: str = "INFO"
+    auto_cleanup: bool = True
+    max_error_files: int = Field(default=60, ge=0, description="on_error 最多保留的截图数，0 表示不限")
+    max_snapshot_files: int = Field(default=60, ge=0, description="snapshots 最多保留的截图数，0 表示不限")
+    max_log_days: int = Field(default=0, ge=0, description="日志文件最长保留天数，0 表示不清理日志（仅自动清理照片）")
+    max_archive_mb: int = Field(default=300, ge=0, description="logs 目录总容量上限(MB)，0 表示不限")
 
 
 class AppConfig(BaseModel):
