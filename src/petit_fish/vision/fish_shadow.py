@@ -703,7 +703,7 @@ class FishShadowDetector:
         bg = cv2.blur(np.minimum(v, cv2.add(local_v, 8)), (39, 39))
         if 80 <= med_h <= 120 and med_s >= 120:
             hue_ok = (h >= 92) & (h <= 114)
-            s_lo = 142
+            s_lo = max(142, min(170, med_s - 28)) if med_s >= 165 else 142
         else:
             dh = np.abs(h.astype(np.int16) - med_h)
             hue_ok = np.minimum(dh, 180 - dh) <= 28
@@ -754,6 +754,10 @@ class FishShadowDetector:
             foam_ratio = float(np.mean(v[ring] > cv2.add(local_v[ring], 14)))
             if foam_ratio > 0.28 or (foam_ratio > 0.14 and core_drop < 20.0):
                 continue
+            if 80 <= med_h <= 120 and 165 <= med_s <= 220 and med_v >= 115:
+                foam_mild = float(np.mean(v[ring] > cv2.add(local_v[ring], 8)))
+                if foam_mild > 0.12:
+                    continue
             box = PixelRect(int(x+offset.x), int(y+offset.y), int(w), int(ht))
             if all(np.linalg.norm(np.subtract(f.center, box.center)) > 65 for f in found):
                 found.append(FishShadowCandidate(box, .82, False, float(group[:,4].sum()/v.size), "shoal"))
@@ -792,6 +796,7 @@ class FishShadowDetector:
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
+        self._last_dawn_blue = False
         water_mask: np.ndarray | None = None
         pure_sea: np.ndarray | None = None
         inner_water: np.ndarray | None = None
@@ -809,6 +814,7 @@ class FishShadowDetector:
         v_work = V.copy()
         night_blue = False
         dim = False
+        dawn_blue = False
         med_v = self.config.dark_v_max
         med_h = 98
         med_s = 180
@@ -824,8 +830,10 @@ class FishShadowDetector:
             # 根据海面测光选择暗水阈值，不依赖系统时间。
             night_blue = 95 <= med_h <= 108 and med_s >= 228 and med_v <= 162
             dim = med_v <= 90 and 84 <= med_h <= 124
+            dawn_blue = 80 <= med_h <= 120 and 165 <= med_s <= 220 and 115 <= med_v <= 185
             if med_v < 32:
                 return [], water_mask
+            self._last_dawn_blue = dawn_blue
             # 粉红/暖橙晚霞波纹海面本身存在明暗浪纹（波谷振幅约 15~28），提高暗核门限并关闭小点群鱼聚合，杜绝浪纹误抛
             is_warm_rippled_sea = not (52 <= med_h <= 134)
             # 远处海面天然比近岸亮，按当前时段海色自适应剔除低饱和白浪与高亮度青白浪花带，真实拟合局部海面亮度
@@ -870,9 +878,9 @@ class FishShadowDetector:
                 6,
                 18,
             ).astype(np.uint8)
-            if night_blue or dim:
-                # 夜间微弱鱼影只在平稳水域放宽阈值。浪花边缘保留原阈值。
-                stable = (v_std25 < 6.) & (density > .50)
+            if night_blue or dim or dawn_blue:
+                # 夜间及清晨/白天平滑蓝海水域里，微弱或小型鱼影只在平稳纯水处适度放宽阈值；浪花边缘保留原阈值。
+                stable = (v_std25 < 6.5) & (density > .50)
                 eff_delta[stable] = np.maximum(4, eff_delta[stable].astype(np.int16)-3)
             if is_warm_rippled_sea:
                 eff_delta = np.maximum(eff_delta, 24).astype(np.uint8)
@@ -887,9 +895,11 @@ class FishShadowDetector:
         contrast = cv2.subtract(bg_v, V)
 
         # 实心黑鱼影判据：相对局部暗 >= eff_delta、绝对亮度 <= local_v - eff_delta、色相/饱和度跟随当前时段海面（支持0/179环形晚霞色相）
-        if 80 <= med_h <= 120 and med_s >= 120:
+        is_blue_sea = 80 <= med_h <= 120 and med_s >= 120
+        if is_blue_sea:
             hue_ok = (H >= 84) & (H <= 115)
-            fish_s_lo = 140
+            # 随当前时段海水饱和度联动抬升鱼影饱和度下限，排斥清晨/白天低饱和水草斑块、湿沙与人物影子 (S≈126..158)
+            fish_s_lo = max(140, min(170, med_s - 28)) if med_s >= 165 else 140
         else:
             dh = np.abs(H.astype(np.int16) - med_h)
             hue_ok = np.minimum(dh, 180 - dh) <= 34
@@ -928,10 +938,13 @@ class FishShadowDetector:
         for cnt in contours:
             area = float(cv2.contourArea(cnt))
             area_ratio = area / roi_area
-            if area < 48.0 or area_ratio < min_ratio or area_ratio > self.config.max_area_ratio:
+            if area < 48.0 or area_ratio < min_ratio or area_ratio > min(self.config.max_area_ratio, 0.020):
                 continue
 
             bx, by, bw, bh = cv2.boundingRect(cnt)
+            # 排斥清晨/白天成片暗色水草与沙滩投影（真实单鱼在 960p 下远小于 105x85）
+            if bw > 105 or bh > 85:
+                continue
             # 旋转对称尺寸门限：兼容横向鱼影 (22x9) 与正对/背对岸边竖向游动的窄鱼影 (6x22)
             if min(bw, bh) < 5 or max(bw, bh) < 11:
                 continue
@@ -942,11 +955,13 @@ class FishShadowDetector:
             hull = cv2.convexHull(cnt)
             hull_area = float(cv2.contourArea(hull))
             solidity = area / max(1.0, hull_area)
-            if solidity < 0.43:
+            if solidity < 0.35:
                 continue
 
             foam_ratio = 0.0
             ring_sea_med: float | None = None
+            ring_sea_sat: float | None = None
+            ring_sea_std: float = 0.0
             if water_mask is not None:
                 check_pad = 8
                 cx1, cy1 = max(0, bx - check_pad), max(0, by - check_pad)
@@ -966,12 +981,17 @@ class FishShadowDetector:
                 ring_sea_mask = (water_mask[cy1:cy2, cx1:cx2] > 0) & (dark_mask[cy1:cy2, cx1:cx2] == 0)
                 if int(np.count_nonzero(ring_sea_mask)) >= 20:
                     ring_sea_med = float(np.median(V[cy1:cy2, cx1:cx2][ring_sea_mask]))
+                    ring_sea_sat = float(np.median(S[cy1:cy2, cx1:cx2][ring_sea_mask]))
+                    ring_sea_std = float(np.std(V[cy1:cy2, cx1:cx2][ring_sea_mask]))
                 # 排除大白浪/亮青浪花夹缝中的深蓝波谷伪影（真鱼影外围是平滑蓝海或金环，不会被高亮浪脊包夹）
                 if local_v is not None:
                     foam_patch = (V[cy1:cy2, cx1:cx2] > cv2.add(local_v[cy1:cy2, cx1:cx2], 14)) & (gold_mask[cy1:cy2, cx1:cx2] == 0)
                     foam_ratio = float(np.count_nonzero(foam_patch)) / float(max(1, foam_patch.size))
                     if foam_ratio > 0.24:
                         continue
+            # 无浪花时才允许 0.35..0.43 的新月/展鳍小鱼轮廓，避免浪花碎片误入
+            if solidity < 0.43 and foam_ratio >= 0.08:
+                continue
 
             # 实心暗核校验：排除焦散花纹、浅暗波纹与近岸整片暗水洼（同时约束相对局部海面基准与紧邻外环海面亮度）
             sub_dark_bool = dark_mask[by : by + bh, bx : bx + bw] > 0
@@ -988,6 +1008,12 @@ class FishShadowDetector:
                 if ring_sea_med is not None and 0 < ring_sea_med-baseline <= 4:
                     eff_base = ring_sea_med
                 eff_core_delta = max(6., min(eff_core_delta, eff_base*.062))
+            elif (dawn_blue and foam_ratio < .06
+                  and ring_sea_std < 9.5 and v_std25[by+bh//2, bx+bw//2] < 10):
+                # 清晨/白天平滑蓝海中的小型鱼对比度略低于大鱼，保留 11.0 最小压降下限以防低对比波纹误报。
+                if ring_sea_med is not None and 0 < ring_sea_med-baseline <= 4:
+                    eff_base = ring_sea_med
+                eff_core_delta = max(11.0, min(eff_core_delta, eff_base * 0.082))
             if is_warm_rippled_sea:
                 # 晚霞照成褐色的水里，暗青色鱼身与暖色浪谷可用色相区分。
                 cool = False
@@ -1020,6 +1046,10 @@ class FishShadowDetector:
             gold_hits = int(cv2.countNonZero(cv2.bitwise_and(sub_gold, ring)))
             gold_ratio = gold_hits / float(max(1, ring_pixels))
             is_gold = gold_ratio >= self.config.gold_ring_ratio_threshold
+            # 清晨/白天蓝海的非金边目标必须被真实高饱和海水包围，彻底排斥湿沙滩上的人物影子与近岸暗色水草
+            if (not is_gold and is_blue_sea and med_s >= 165 and ring_sea_sat is not None
+                    and ring_sea_sat < max(140.0, min(175.0, float(med_s - 28)))):
+                continue
 
             core_drop = max(0.0, baseline - p15) if water_mask is not None else float(cv2.mean(contrast[by : by + bh, bx : bx + bw])[0])
             conf = min(1.0, 0.42 + (core_drop / 45.0) * 0.40 + (0.18 if is_gold else 0.0))
@@ -1116,6 +1146,7 @@ class FishShadowDetector:
         if crop.size == 0:
             return RecognitionResult(hit=False, algorithm="FishShadowDetector")
 
+        self._last_dawn_blue = False
         water_mask: np.ndarray | None = None
         if self._onnx is not None:
             candidates = self._detect_with_onnx(crop, offset)
@@ -1159,7 +1190,9 @@ class FishShadowDetector:
 
         filtered = [c for c in filtered if c.center[1] <= frame.height*max_y_ratio]
         # 只在巡岸常规扫描无结果时复核侧下方，不扩大中央脚边的搜索区。
-        if (patrol_sides and not filtered and self.config.filter_mode != FishTargetFilter.GOLD_ONLY
+        # 清晨/白天高饱和蓝海已有主检出覆盖；side_shadow 的灰绿/褐水色带会误框浅滩暗色水草与沙滩投影。
+        if (patrol_sides and not filtered and not getattr(self, "_last_dawn_blue", False)
+                and self.config.filter_mode != FishTargetFilter.GOLD_ONLY
                 and water_mask is not None and cv2.countNonZero(water_mask) > .05*water_mask.size):
             side = side_shadow(work_frame.image, water_mask, obs_cached.roi_offset)
             if side is not None:
