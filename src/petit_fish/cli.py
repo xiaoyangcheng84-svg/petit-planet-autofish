@@ -147,10 +147,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.cli:
         cfg = load_config(profile_override=args.profile, extra_overrides=overrides)
         runner = FishingSessionRunner(cfg, enable_hotkeys=True)
+        stats_hud = None
+        if cfg.debug.show_stats_overlay:
+            from petit_fish.gui.overlay import CliStatsOverlay
+
+            stats_hud = CliStatsOverlay(
+                stats_fn=lambda: runner.context.stats.snapshot(),
+                rect_fn=runner.capture.get_client_rect,
+                paused_fn=lambda: runner.engine.is_paused,
+            )
+            stats_hud.start()
         try:
             runner.start(blocking=True)
         except KeyboardInterrupt:
             runner.stop()
+        finally:
+            if stats_hud is not None:
+                stats_hud.stop()
         return 0
 
     from petit_fish.gui.app import AutoFishGUI

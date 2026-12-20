@@ -65,6 +65,10 @@ class InputConfig(BaseModel):
     reel_button: str = Field(default="left", description="left | right | key:<name>")
     confirm_key: str = Field(default="space", description="跳过图鉴/结算弹窗按键或 left")
     food_hotkey: str = Field(default="z", description="补充体力快捷键")
+    auto_equip_rod: bool = Field(default=True, description="未手持鱼竿时自动按 Tab 轮盘切换至鱼竿")
+    tool_wheel_key: str = Field(default="tab", description="打开工具轮盘按键")
+    rod_wheel_dx: int = Field(default=0, description="工具轮盘鱼竿方向水平偏移（默认正上方）")
+    rod_wheel_dy: int = Field(default=-180, description="工具轮盘鱼竿方向垂直偏移（默认正上方）")
     humanize: bool = True
     jitter_ms: tuple[int, int] = (12, 38)
     aim_cursor_steps: int = Field(default=6, ge=1, le=30)
@@ -235,6 +239,7 @@ class DebugConfig(BaseModel):
     save_error_frames: bool = True
     save_hit_frames: bool = False
     draw_overlay: bool = True
+    show_stats_overlay: bool = Field(default=True, description="在屏幕上显示置顶透明统计浮窗（钓获/抛竿/效率）")
     log_level: str = "INFO"
     auto_cleanup: bool = True
     max_error_files: int = Field(default=60, ge=0, description="on_error 最多保留的截图数，0 表示不限")

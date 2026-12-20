@@ -5,6 +5,7 @@ import ctypes
 import os
 from pathlib import Path
 import queue
+import time
 import tkinter as tk
 from tkinter import messagebox
 from typing import Any
@@ -25,7 +26,7 @@ from petit_fish.core.events import Event, EventBus
 from petit_fish.core.types import FishingMode
 from petit_fish.fishing.runner import FishingSessionRunner, create_simulator_runner
 from petit_fish.gui.calibrator import InteractiveCalibratorWindow
-from petit_fish.gui.overlay import TransparentOverlayWindow
+from petit_fish.gui.overlay import StatsFloatingOverlay, TransparentOverlayWindow
 from petit_fish.gui.route_editor import RouteEditorWindow
 from petit_fish.navigation.schema import list_routes
 from petit_fish.platform.capture import Win32WindowCapture
@@ -63,6 +64,8 @@ class AutoFishGUI:
         self._preview_photo: ImageTk.PhotoImage | None = None
         self._last_raw_frame: np.ndarray | None = None
         self._overlay = TransparentOverlayWindow(self.root)
+        self._stats_overlay = StatsFloatingOverlay(self.root)
+        self._stats_overlay_tick = 0.0
 
         # Tkinter 绑定变量
         self.var_profile = tk.StringVar(value=self.config.profile)
@@ -299,6 +302,10 @@ class AutoFishGUI:
         self._sim_env = None
         self._runner = FishingSessionRunner(cfg, event_bus=self.event_bus, project_root=self.project_root, enable_hotkeys=True)
         self._set_running_buttons(True)
+        if cfg.debug.show_stats_overlay:
+            rect = win_info.client_rect if win_info is not None else None
+            self._stats_overlay.show(rect)
+            self._stats_overlay.update_stats(self._runner.context.stats.snapshot(), rect)
         self._runner.start(blocking=False)
 
     def _start_demo(self) -> None:
@@ -312,6 +319,9 @@ class AutoFishGUI:
             enable_hotkeys=True,
         )
         self._set_running_buttons(True)
+        if cfg.debug.show_stats_overlay:
+            self._stats_overlay.show(None)
+            self._stats_overlay.update_stats(self._runner.context.stats.snapshot(), None)
         self._append_log("离线练习已开始，不会操作游戏。")
         self._runner.start(blocking=False)
 
@@ -319,6 +329,7 @@ class AutoFishGUI:
         if self._runner is not None:
             self._runner.stop()
             self._runner = None
+        self._stats_overlay.hide()
         self._set_running_buttons(False)
 
     def _grab_for_calibrator(self) -> np.ndarray | None:
@@ -421,6 +432,7 @@ class AutoFishGUI:
                 self._overlay.toggle()
             elif ev.topic == "session_ended":
                 self._set_running_buttons(False)
+                self._stats_overlay.hide()
                 self.stat_state.set("已停止")
                 if self.root.state() == "iconic":
                     self.root.deiconify()
@@ -440,10 +452,22 @@ class AutoFishGUI:
                 overlays = latest_preview.payload.get("overlays", [])
                 self._overlay.update_scene(rect, overlays, status_text=f"{self.stat_state.get()} | {self.stat_tension.get()}")
 
+        if self._stats_overlay.visible and self._runner is not None:
+            now = time.perf_counter()
+            if now - self._stats_overlay_tick >= 0.4:
+                self._stats_overlay_tick = now
+                rect = self._runner.capture.get_client_rect() if self._sim_env is None else None
+                self._stats_overlay.update_stats(
+                    self._runner.context.stats.snapshot(),
+                    rect,
+                    paused=self._runner.engine.is_paused,
+                )
+
         self.root.after(30, self._drain_events)
 
     def _on_close(self) -> None:
         self._stop_session()
+        self._stats_overlay.destroy()
         self._overlay.destroy()
         self.root.destroy()
 

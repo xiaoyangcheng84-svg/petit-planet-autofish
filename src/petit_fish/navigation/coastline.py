@@ -22,7 +22,7 @@ from petit_fish.core.config import NavigationConfig, resolve_project_path
 from petit_fish.core.types import FishShadowCandidate, Frame, OverlayBox, PixelRect, Pose2D
 from petit_fish.fishing.food import can_eat, eat_food
 from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
-from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
+from petit_fish.vision.fishing_hud import Hud, classify_hud, has_other_tool_hud, low_stamina_hud
 from petit_fish.vision.roi import imread_unicode
 from petit_fish.vision.pier import PierView, inspect_pier
 
@@ -1073,6 +1073,10 @@ class CoastlineVisualNavigator:
                 if self.context.is_live and classify_hud(frame) != Hud.READY:
                     self._release_keys()
                     self._reset_progress()
+                    if has_other_tool_hud(frame):
+                        from petit_fish.fishing import live as _live
+                        if _live.ensure_rod_equipped(self.context, frame):
+                            continue
                     self.context.stats.current_state = "WAIT_HUD"
                     self.context.publish_state()
                     if self._last_status != "WAIT_HUD":

@@ -99,6 +99,7 @@ class FishingContext:
         self.skip_fish_until: float = 0.0
         self.last_eat_time: float = 0.0
         self.eat_backoff_until: float = 0.0
+        self.last_equip_rod_at: float = 0.0
         self.patrol_step_idx: int = 0
         self.last_reel_outcome: str = "unknown"
         self.recent_reel_lost_hud_at: float = 0.0

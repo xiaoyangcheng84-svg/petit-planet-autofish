@@ -548,3 +548,53 @@ class TestLive(unittest.TestCase):
         cv2.ellipse(glare.image, (620, 260), (22, 10), 0, 0, 360, (219, 247, 247), -1)
         glare_res = scan_ready(self.ctx, glare)
         self.assertFalse(glare_res.hit)
+
+    def test_auto_equip_rod_via_tab_wheel(self):
+        from petit_fish.fishing.live import ensure_rod_equipped
+        from petit_fish.vision.fishing_hud import has_other_tool_hud
+
+        # 1) 手持鱼竿 / 空白海面 / 右侧白菜单抽屉均不得触发切竿
+        self.assertFalse(has_other_tool_hud(ready()))
+        self.assertFalse(has_other_tool_hud(Frame(water())))
+        drawer = water()
+        drawer[:, 920:] = (232, 238, 242)
+        self.assertFalse(has_other_tool_hud(Frame(drawer)))
+
+        # 2) 右下角存在冲刺图标但无鱼竿图标（手持其他工具）应识别为 other tool
+        other = water()
+        cv2.rectangle(other, (1210, 735), (1234, 765), (242, 248, 250), -1)
+        other_frame = Frame(other)
+        self.assertTrue(has_other_tool_hud(other_frame))
+
+        # 3) ensure_rod_equipped 按住 Tab -> 上移鼠标 (0, -180) -> 松开 Tab -> 切回持竿
+        self.ctx.last_equip_rod_at = 0.0
+        self.ctx.grab_frame.side_effect = [other_frame, ready()]
+        ok = ensure_rod_equipped(self.ctx, other_frame)
+        self.assertTrue(ok)
+        kinds = [e[1] for e in self.ctx.input.events]
+        self.assertEqual(kinds, ["key_down", "move_relative", "key_up"])
+        self.assertEqual(self.ctx.input.events[0][2]["key"], "tab")
+        self.assertEqual((self.ctx.input.events[1][2]["dx"], self.ctx.input.events[1][2]["dy"]), (0, -180))
+        self.assertEqual(self.ctx.input.events[2][2]["key"], "tab")
+
+    def test_stats_floating_overlay_format_and_lifecycle(self):
+        from petit_fish.core.types import PixelRect
+        from petit_fish.gui.overlay import StatsFloatingOverlay, format_stats_hud
+
+        c0, s0, e0 = format_stats_hud({"catches": 0, "gold_catches": 0, "casts": 0, "catches_per_hour": 0.0})
+        self.assertEqual((c0, s0, e0), ("0 条", "0 次", "0.0 条/时"))
+
+        c1, s1, e1 = format_stats_hud({"catches": 8, "gold_catches": 2, "casts": 10, "catches_per_hour": 42.5})
+        self.assertEqual(c1, "8 条 (金 2)")
+        self.assertEqual(s1, "10 次")
+        self.assertEqual(e1, "42.5 条/时 · 80%")
+
+        overlay = StatsFloatingOverlay(master=None)
+        try:
+            overlay.show(PixelRect(100, 50, 1280, 720))
+            self.assertTrue(overlay.visible)
+            overlay.update_stats({"catches": 8, "gold_catches": 2, "casts": 10, "catches_per_hour": 42.5})
+            overlay.hide()
+            self.assertFalse(overlay.visible)
+        finally:
+            overlay.destroy()

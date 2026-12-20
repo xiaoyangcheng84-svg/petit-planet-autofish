@@ -110,6 +110,21 @@ def classify_hud(frame: Frame) -> Hud:
     return _resized_rod(frame)
 
 
+def has_other_tool_hud(frame: Frame) -> bool:
+    """检测当前是否处于自由移动主界面但手持非鱼竿工具（如镐斧/捕虫网/赶海钳/水壶/徒手）。
+
+    仅在 classify_hud 为 UNKNOWN、右下角冲刺图标清晰可见且排除右侧全白菜单抽屉时返回 True，
+    避免在大地图、背包、对话框或加载界面中误按 Tab。
+    """
+    if classify_hud(frame) != Hud.UNKNOWN:
+        return False
+    keys = _light(_corner(frame, -184, 708, 178, 79))
+    if cv2.countNonZero(keys[:, :85]) >= int(79 * 85 * 0.35):
+        return False
+    sprint_pixels = cv2.countNonZero(keys[18:72, 102:156])
+    return 260 <= sprint_pixels <= 1650
+
+
 def cast_bite_button(frame: Frame) -> tuple[bool, float]:
     """检测《星布谷地》咬钩时右下角抛竿动作圆盘亮起的 360° 黄绿色高亮环。
 

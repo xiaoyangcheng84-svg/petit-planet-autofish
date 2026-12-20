@@ -11,7 +11,7 @@ from petit_fish.core.types import FishingMode, Frame, OverlayBox, PixelRect, Rec
 from petit_fish.fishing.food import can_eat, eat_food, food_hud, stamina_message, tool_notice
 from petit_fish.vision.cast_aim import follow_shadow, solid_ring
 from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
-from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud, low_stamina_hud
+from petit_fish.vision.fishing_hud import Hud, cast_marker, catch_banner, classify_hud, has_other_tool_hud, low_stamina_hud
 from petit_fish.vision.line_color import LineTracker
 
 if TYPE_CHECKING:
@@ -33,10 +33,67 @@ def _find_fish(ctx: FishingContext, frame: Frame, *, after_step: bool = False) -
                                     patrol_sides=ctx.config.mode == FishingMode.PATROL)
 
 
+def ensure_rod_equipped(ctx: FishingContext, frame: Frame | None = None) -> bool:
+    """若当前处于自由移动主界面但手持非鱼竿工具，长按 Tab 并沿鱼竿方向移动鼠标切换回鱼竿。"""
+    inp_cfg = ctx.config.input
+    if not ctx.is_live or ctx.is_stopped() or not getattr(inp_cfg, "auto_equip_rod", True):
+        return False
+    probe = frame or ctx.grab_frame()
+    if probe is None:
+        return False
+    if classify_hud(probe) == Hud.READY:
+        return True
+    if not has_other_tool_hud(probe):
+        return False
+    now = time.perf_counter()
+    if now - float(getattr(ctx, "last_equip_rod_at", 0.0)) < 2.5:
+        return False
+    # 过滤瞬时动作动画导致的图标短时消失，0.25s 后复核确认仍为其他工具再切轮盘
+    if not ctx.wait_interruptible(0.25):
+        return False
+    recheck = ctx.grab_frame()
+    if recheck is None:
+        return False
+    if classify_hud(recheck) == Hud.READY:
+        return True
+    if not has_other_tool_hud(recheck):
+        return False
+
+    ctx.last_equip_rod_at = time.perf_counter()
+    wheel_key = getattr(inp_cfg, "tool_wheel_key", "tab") or "tab"
+    dx = int(getattr(inp_cfg, "rod_wheel_dx", 0))
+    dy = int(getattr(inp_cfg, "rod_wheel_dy", -180))
+    log.info("当前未手持鱼竿，长按 [%s] 并向 (%+d, %+d) 切换鱼竿...", wheel_key.upper(), dx, dy)
+    ctx.input.release_all()
+    ctx.input.key_down(wheel_key)
+    try:
+        if not ctx.wait_interruptible(0.28):
+            return False
+        if dx or dy:
+            ctx.input.move_relative(dx, dy)
+        if not ctx.wait_interruptible(0.18):
+            return False
+    finally:
+        ctx.input.key_up(wheel_key)
+
+    if not ctx.wait_interruptible(0.55):
+        return False
+    after = ctx.grab_frame()
+    if after is not None and classify_hud(after) == Hud.READY:
+        log.info("已自动切换至鱼竿")
+        return True
+    log.warning("尝试通过 [%s] 轮盘切换鱼竿后仍未识别持竿界面，稍后重试", wheel_key.upper())
+    return False
+
+
 def scan_ready(ctx: FishingContext, frame: Frame) -> RecognitionResult:
-    """只在手持鱼竿的自由移动视角寻鱼。排除脚边浪花。"""
+    """只在手持鱼竿的自由移动视角寻鱼；若当前手持其他工具则自动按 Tab 切回鱼竿。"""
     hud = classify_hud(frame)
     if hud != Hud.READY:
+        if hud == Hud.UNKNOWN and has_other_tool_hud(frame) and ensure_rod_equipped(ctx, frame):
+            fresh = ctx.grab_frame()
+            if fresh is not None and classify_hud(fresh) == Hud.READY:
+                return _find_fish(ctx, fresh)
         return RecognitionResult(False, algorithm=hud.name)
     return _find_fish(ctx, frame)
 
