@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from petit_fish.core.config import load_config
-from petit_fish.core.types import FishingStats, Frame
+from petit_fish.core.types import FishShadowCandidate, FishingStats, Frame, PixelRect, RecognitionResult
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
 from petit_fish.platform.input_ctrl import MockInputController
 from petit_fish.vision.fish_shadow import CoastlineObservation
@@ -118,6 +118,36 @@ class TestCoastGuard(unittest.TestCase):
             self.assertEqual(nav.coast_controls(shore(.36, .27), 2.65)[3], "w")
             self.assertTrue(nav.coast_controls(shore(.41, .33), 2.9)[2])
             self.assertTrue(nav.can_lock_fish(shore(.41, .33)))
+
+    def test_steady_water_does_not_alternate_push_and_stop(self):
+        for direction in ("clockwise", "ccw"):
+            nav = CoastlineVisualNavigator(self.ctx, direction)
+            for i, y in enumerate([.36, .35, .37, .35, .36] * 4):
+                obs = shore(y, .34)
+                obs.coast_y_left, obs.coast_y_right = .35, .36
+                self.assertEqual(nav.coast_controls(obs, 1+i*.15)[2:], (True, None))
+                self.assertTrue(nav.can_lock_fish(obs))
+            # 前方断岸时不能继续横移。
+            obs.coast_y_left = obs.coast_y_right = .24
+            self.assertFalse(nav.coast_controls(obs, 4.1)[2])
+            self.assertFalse(nav.can_lock_fish(obs))
+
+    def test_skip_far_corner_and_confirm_same_reachable_fish(self):
+        frame = Frame(ramp())
+        far = FishShadowCandidate(PixelRect(405, 42, 22, 11), .98)
+        close = FishShadowCandidate(PixelRect(220, 85, 22, 11), .87)
+        other = FishShadowCandidate(PixelRect(111, 103, 22, 11), .88)
+        self.ctx.is_live = True
+        self.ctx.skip_fish_until = 0.
+        self.ctx.grab_frame.side_effect = [frame, frame, None]
+        self.ctx.fish_detector.detect.side_effect = [
+            RecognitionResult(True, .98, group[0].box, detail={"best": group[0], "candidates": group})
+            for group in ([far, close], [other, close])]
+        with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
+             patch("petit_fish.navigation.coastline.inspect_pier", return_value=PierView(0, 0, .3, 0, False, .4)):
+            self.assertTrue(self.nav.patrol_step_until_fish(3., 0.))
+        self.assertEqual(self.ctx.target_fish, close)
+        self.assertIsNone(self.nav._patrol_target([far], frame, None))
 
     def test_receding_bend_depends_on_patrol_direction(self):
         obs = shore(.39, .33)

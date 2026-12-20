@@ -1,12 +1,22 @@
-"""黄昏平静浅水及鱼影的颜色特征。寻鱼和长按抛竿共用同一组判据。"""
+"""不同时段的海面与鱼影颜色特征。寻鱼和长按抛竿共用同一组判据。"""
 import cv2
 import numpy as np
 
 from petit_fish.core.types import PixelRect
 
 
+def daylight_body(h: np.ndarray, s: np.ndarray, sea_h: int, sea_s: int) -> np.ndarray:
+    """以当前水色为基准找偏蓝的暗影，只与水面内的亮度落差配合使用。"""
+    return ((h >= max(67, sea_h - 3)) & (h <= min(118, sea_h + 16))
+            & (s >= max(80, sea_s - 50)))
+
+
 def brown_water(hsv: np.ndarray) -> np.ndarray:
     return cv2.inRange(hsv, (4, 38, 47), (20, 132, 150)) > 0
+
+
+def orange_water(hsv: np.ndarray) -> np.ndarray:
+    return cv2.inRange(hsv, (2, 90, 88), (9, 151, 153)) > 0
 
 
 def cool_water(hsv: np.ndarray) -> np.ndarray:
@@ -69,7 +79,9 @@ def calm_shallows(hsv: np.ndarray, std: np.ndarray, visible: np.ndarray) -> tupl
     """没有明显波峰时，验证连到画面边缘、由远及近逐渐变暗的平滑水带。"""
     h, w = std.shape
     empty = np.zeros((h, w), np.uint8)
-    tone = (brown_water(hsv) | cool_water(hsv)) & visible
+    # 落日前橙红水面亮度更高。额外颜色只有在上方连片且有明显水深渐变时才有效。
+    orange = orange_water(hsv)
+    tone = (brown_water(hsv) | cool_water(hsv) | orange) & visible
     if np.count_nonzero(tone) < .055*h*w:
         return empty, empty
     smooth = tone & (std < 2.6)
@@ -91,8 +103,11 @@ def calm_shallows(hsv: np.ndarray, std: np.ndarray, visible: np.ndarray) -> tupl
         upper = values[yy <= q1]
         lower = values[yy >= q3]
         # 大块平涂沙地和木板不能仅凭颜色通过。要求有实测的水深渐变。
-        if (np.median(upper) >= np.median(lower) + 7
-                and np.median(std[y+yy, x+xx]) < 1.25 and np.median(values) < 108):
+        drop = float(np.median(upper)) - float(np.median(lower))
+        normal = drop >= 7 and np.median(values) < 108
+        sunlit = (y < .08*h and cw > .47*w and area > .13*h*w and drop >= 16
+                  and np.mean(orange[y+yy, x+xx]) > .70)
+        if (normal or sunlit) and np.median(std[y+yy, x+xx]) < 1.25:
             accepted[i] = 255
     pure = accepted[labels]
     if not np.any(pure):

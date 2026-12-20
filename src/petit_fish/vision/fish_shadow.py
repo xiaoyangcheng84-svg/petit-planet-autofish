@@ -20,7 +20,7 @@ from petit_fish.core.types import (
     PixelRect,
     RecognitionResult,
 )
-from petit_fish.vision.dusk import brown_water, calm_shallows, dusk_body, side_shadow
+from petit_fish.vision.dusk import brown_water, calm_shallows, daylight_body, dusk_body, side_shadow
 from petit_fish.vision.recognizers import ONNXYOLODetector, build_hsv_mask
 from petit_fish.vision.roi import crop_normalized
 
@@ -131,12 +131,16 @@ def _segment_sunset_rippled_sea(
     roi_area = float(max(1, h * w))
     seed_ratio = cv2.countNonZero(seed_clean) / roi_area
     cols_hit = np.count_nonzero(seed_clean.any(axis=0)) / float(max(1, w))
-    if seed_ratio < 0.038 or cols_hit < 0.30:
+
+    def calm_fallback():
         visible = np.ones((h, w), bool)
         visible[:ui_y2, :ui_x2] = False
         if px2 > px1 and py2 > py1:
             visible[py1:py2, px1:px2] = False
         return calm_shallows(hsv, local_std, visible)
+
+    if seed_ratio < 0.038 or cols_hit < 0.30:
+        return calm_fallback()
 
     water_cand = (
         warm & (S >= 28)
@@ -171,6 +175,9 @@ def _segment_sunset_rippled_sea(
     if px2 > px1 and py2 > py1:
         filled[py1:py2, px1:px2] = 0
         pure_sea[py1:py2, px1:px2] = 0
+    # 横纹数量足够但分散时，连通面积过滤仍可能清空整片海。
+    if not cv2.countNonZero(filled):
+        return calm_fallback()
     return filled, pure_sea
 
 
@@ -277,6 +284,17 @@ def segment_smooth_water(
     gold = build_hsv_mask(crop, [config.gold_hsv]) > 0
     expanded = ((pure > 0) | (near & visible & (water_tone | glare | gold))).astype(np.uint8)*255
     closed = cv2.morphologyEx(expanded, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(27, 23)))
+    # 青色水面上，鱼身周围的纹理缺口可能与水波或搜索框边界相连。
+    # 只补回上下或左右都有海水支撑的同色暗部。纯水测光和人物遮罩不变。
+    samples = hsv[::6, ::6][pure[::6, ::6] > 0]
+    if samples.size:
+        sh, ss, sv = (int(q) for q in np.median(samples, axis=0))
+        if 76 <= sh <= 96 and ss >= 126 and sv >= 100:
+            vertical = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, np.ones((73, 1), np.uint8), borderValue=0)
+            horizontal = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, np.ones((1, 85), np.uint8), borderValue=0)
+            supported = ((vertical | horizontal) > 0) & (cv2.blur(pure, (75, 65)) >= 65)
+            closed[supported & visible & daylight_body(hue, sat, sh, ss)
+                   & (val >= 40) & (val <= sv+15)] = 255
     # 金环的外缘若已碰到遮罩，先验证环外有足够纯水，再单独填回环内部分。
     rings, _ = cv2.findContours(gold.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for ring in rings:
@@ -353,6 +371,11 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     ring[i:i+h, j:j+w] = False
     if not ring.any():
         return True
+    # 暖色沙纹和板影常带有地面底色。保留玫瑰色海面上明显深于外围的鱼身。
+    if (ch <= 35 and cs >= 35 and np.mean(core[:, 0] <= 35) > .65
+            and np.mean((core[:, 0] >= 78) & (core[:, 0] <= 148)) < .10
+            and np.median(core[:, 2]) > .50*np.median(val[ring])):
+        return True
     # 近岸新增的搜索带里，石缝和码头倒影通常只是水面变暗。
     # 蓝色鱼身应有独立色差，或明显深于外围的水色。
     if (y+h/2 > image.shape[0]*.52 and cs > 145 and 85 <= ch <= 123
@@ -397,6 +420,14 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     if green.mean() < .17:
         return False
     local_h = float(np.median(hue[ring]))
+    # 鱼尾、邻鱼和偶发反光会拉高标准差。用外围水色的中间 80% 判断是否连片，
+    # 仅放行深色独立鱼身，保留上面的桥柱、投影和近岸校验。
+    if (76 <= local_h <= 96 and abs(ch-local_h) <= 5 and cs >= 120
+            and np.median(sat[ring]) >= 126 and np.median(val[ring]) >= 100
+            and np.median(core[:, 2]) <= .80*np.median(val[ring])
+            and np.ptp(np.percentile(hue[ring], [10, 90])) <= 5
+            and np.ptp(np.percentile(val[ring], [10, 90])) <= 19):
+        return False
     return (ch <= 98 and ch <= local_h+2.5 and cs >= 155
             and (np.std(val[ring]) >= 5 or np.std(hue[ring]) >= 2))
 
@@ -533,7 +564,7 @@ class FishShadowDetector:
         offset: PixelRect,
     ) -> np.ndarray:
         """仅用于导航测距：将已确认海面连通的近岸高亮蓝浪并入水域，消除把脚边浪带当陆地而反复按 W 往前凑的问题。
-        严格要求高蓝绿差 (B-G>=16, H>=94)，绝不吞入可站立的青绿焦散浅滩、湿沙滩或草地。
+        蓝浪按蓝绿差筛选，青色碎浪只在已确认的近岸水面旁按当前水色补齐。
         """
         h, w = crop.shape[:2]
         if cv2.countNonZero(water) < int(h * w * 0.04):
@@ -560,6 +591,16 @@ class FishShadowDetector:
             & ((b - g) >= 16)
             & ((g - r) >= 45)
         )
+        # 晨间青浪的 B-G 可能为负。以连片水面为锚，只延伸一小段同色、同亮度的波带。
+        sample = hsv[::5, ::5][water[::5, ::5] > 0]
+        if sample.size:
+            sea_h, sea_s, sea_v = (int(q) for q in np.median(sample, axis=0))
+            if 76 <= sea_h < 94 and sea_s >= 125 and sea_v >= 100:
+                band = (visible & (hue >= max(76, sea_h-3)) & (hue <= sea_h+5)
+                        & (sat >= max(112, sea_s-36)) & (val >= sea_v-14)
+                        & (val <= sea_v+32) & (b-r >= 42) & (g-r >= 45))
+                near = cv2.dilate(water, np.ones((33, 21), np.uint8)) > 0
+                waves |= band & near & (cv2.blur(band.astype(np.float32), (21, 13)) > .66)
         wave_band = (waves & (cv2.blur(waves.astype(np.float32), (25, 17)) > 0.45)).astype(np.uint8) * 255
         if not cv2.countNonZero(wave_band):
             return water
@@ -710,6 +751,9 @@ class FishShadowDetector:
             s_lo = max(24, min(142, med_s - 45))
         dark = ((water > 0) & hue_ok & (s > s_lo)
                 & (cv2.subtract(local_v, v) >= 7) & (cv2.subtract(bg, v) >= 10))
+        if 76 <= med_h <= 96 and med_s >= 126 and med_v >= 100:
+            dark |= ((water > 0) & daylight_body(h, s, med_h, med_s)
+                     & (cv2.subtract(local_v, v) >= 24) & (cv2.subtract(bg, v) >= 18))
         if (med_h >= 135 or med_h <= 18) and med_s < 115 and med_v < 155:
             # 晚霞下鱼群仍然偏青，只接受明显暗于周围的青色轮廓，不聚合暖色浪谷。
             if med_h >= 135:
@@ -890,8 +934,14 @@ class FishShadowDetector:
             eff_delta = np.full_like(V, self.config.dark_contrast_delta, dtype=np.uint8)
             abs_v_cap = np.full_like(V, self.config.dark_v_max, dtype=np.uint8)
 
+        # 三次等宽均值滤波近似大核高斯，等效标准差约为箱宽的一半。
+        # 浮点累积到最后再取整，保留暗夜小鱼与水纹之间的微小亮度差。
         ksize = max(75, (min(h, w) // 4) | 1)
-        bg_v = cv2.GaussianBlur(v_work, (ksize, ksize), 0)
+        width = round(0.15 * ksize + .35) * 2 + 1
+        bg = v_work.astype(np.float32)
+        for _ in range(3):
+            bg = cv2.blur(bg, (width, width))
+        bg_v = cv2.convertScaleAbs(bg)
         contrast = cv2.subtract(bg_v, V)
 
         # 实心黑鱼影判据：相对局部暗 >= eff_delta、绝对亮度 <= local_v - eff_delta、色相/饱和度跟随当前时段海面（支持0/179环形晚霞色相）
@@ -910,6 +960,10 @@ class FishShadowDetector:
             & hue_ok
             & (S >= fish_s_lo)
         )
+        daylight = local_v is not None and 76 <= med_h <= 96 and med_s >= 126 and med_v >= 100
+        if daylight:
+            dark_cond |= (daylight_body(H, S, med_h, med_s) & (contrast >= 18)
+                          & (cv2.subtract(local_v, V) >= 24))
         twilight = (med_h >= 135 or med_h <= 18) and med_s < 115 and med_v < 155
         if twilight and local_v is not None:
             if med_h >= 135:
@@ -1031,7 +1085,12 @@ class FishShadowDetector:
                 if foam_ratio > 0.14 and (eff_base - p15) < 22.0:
                     continue
             if float(np.std(vals)) > 17.5:
-                continue
+                # 亮水中的透明鱼鳍和深色鱼身反差大，要求外围平静且主体有足够暗度。
+                if not (daylight and ring_sea_med is not None
+                        and np.ptp(np.percentile(V[cy1:cy2, cx1:cx2][ring_sea_mask], [20, 80])) <= 10
+                        and foam_ratio < .08 and np.median(vals) <= .76*eff_base
+                        and np.std(vals) < 26):
+                    continue
 
             # 检测鱼影外扩环形带是否具有金色稀有光晕
             pad = max(6, int(min(bw, bh) * 0.35))

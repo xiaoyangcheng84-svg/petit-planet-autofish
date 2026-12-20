@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from petit_fish.core.types import Frame
-from petit_fish.vision.dusk import blue_body, brown_water, cool_water, dusk_body
+from petit_fish.vision.dusk import blue_body, brown_water, cool_water, daylight_body, dusk_body, orange_water
 
 Point = tuple[int, int]
 
@@ -51,16 +51,31 @@ def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point |
     h, s, v = cv2.split(hsv)
     sea = (h >= 86) & (h <= 119) & (s > 74) & (v > 27) & (v < 225)
     cool = cool_water(hsv)
-    if np.count_nonzero(cool) > cool.size*.35:
+    # 先在目标周围重新测光。水色从蓝转青时，不能只用偏蓝的少量鱼身像素估计背景。
+    teal = (h >= 68) & (h <= 96) & (s >= 80) & (v >= 95) & (v < 225)
+    if np.mean(teal) >= .29:
+        med_h, med_s, med = (int(np.median(channel[teal])) for channel in (h, s, v))
+        body = daylight_body(h, s, med_h, med_s)
+        smooth = cv2.blur(np.where(teal, np.minimum(v, med + 10), med).astype(np.uint8), (53, 53))
+        drop = max(8, round(med * .078))
+        core = body & (v > 25) & (v <= med-drop) & (cv2.subtract(smooth, v) >= drop-2)
+        if np.mean(cool) > .35:
+            core |= blue_body(hsv) & (v <= med-9)
+    elif np.mean(cool) > .35:
         med = int(np.median(v[cool]))
         core = blue_body(hsv) & (v <= med-9)
     elif np.count_nonzero(sea) < sea.size * 0.34:
         # 长按时镜头推近，鱼可能游到浅水与水草交界。用周围的暖色水面测光。
-        warm = brown_water(hsv) | ((h >= 135) & (s >= 12) & (s < 76) & (v >= 60) & (v < 156))
+        warm = brown_water(hsv) | orange_water(hsv) | ((h >= 135) & (s >= 12) & (s < 76) & (v >= 60) & (v < 156))
+        rose = (h <= 22) & (s >= 28) & (s <= 116) & (v > 150) & (v <= 224)
+        if np.mean(rose) >= .45:
+            warm |= rose
         if np.count_nonzero(warm) < warm.size*.21:
             return None
         med = int(np.median(v[warm]))
         core = dusk_body(hsv) & (v <= med-13)
+        if med > 150:
+            core |= (h <= 25) & (s >= 28) & (s <= 125) & (v <= .50*med)
     else:
         med = int(np.median(v[sea]))
         drop = max(5, round(med * 0.078))
@@ -90,8 +105,10 @@ def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point |
                         core = grown
     _, _, stats, centers = cv2.connectedComponentsWithStats(core.astype(np.uint8))
     parts = []
-    for j, (_, _, w, ht, area) in enumerate(stats):
-        if not j or not (12 <= area <= 4800 and 3 <= w <= 105 and 3 <= ht <= 105):
+    for j, (left, top, w, ht, area) in enumerate(stats):
+        # 镜头推近后大鱼可略宽于跟踪窗的一半。只接受四周轮廓完整的目标。
+        limit = 125 if (left > 3 and top > 3 and left+w < 2*r-3 and top+ht < 2*r-3) else 105
+        if not j or not (12 <= area <= 4800 and 3 <= w <= limit and 3 <= ht <= limit):
             continue
         x, y = centers[j] - r
         if math.hypot(x, y) <= 68:

@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from petit_fish.core.config import NavigationConfig, resolve_project_path
-from petit_fish.core.types import Frame, OverlayBox, PixelRect, Pose2D
+from petit_fish.core.types import FishShadowCandidate, Frame, OverlayBox, PixelRect, Pose2D
 from petit_fish.fishing.food import can_eat, eat_food
 from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
@@ -416,8 +416,19 @@ class CoastlineVisualNavigator:
     _NEAR = .395
     _FAR = .375
 
+    def _steady_shore(self, obs) -> bool:
+        """浪线退到临界距离时，需要中央和两侧同时有可跟随的海岸。"""
+        return (obs.has_water and obs.coast_fitted and obs.water_ratio >= .30
+                and .34 <= obs.coast_y_center_norm < self._NEAR
+                and abs(obs.water_center_norm[0] - .53) <= .115
+                and abs(obs.coast_slope_deg) <= 12
+                and min(obs.coast_y_left or 0., obs.coast_y_right or 0.) >= .325
+                and not self._receding(obs))
+
     def can_lock_fish(self, obs) -> bool:
         """岸线离得太远时先靠近，避免锁定远鱼后反复进行无效抛竿。"""
+        if not self._returning and self._steady_shore(obs):
+            return True
         return (obs.has_water and obs.water_ratio >= .06
                 and obs.coast_y_center_norm >= (self._NEAR if self._returning else self._FAR))
 
@@ -641,7 +652,8 @@ class CoastlineVisualNavigator:
             and obs.water_ratio >= .10
             and ((behind is not None and behind >= .34) or (right and offset < -.08) or (not right and offset > .08))
         )
-        if y >= self._NEAR or cove_pinned or nearshore_wave_hold:
+        # 水线稳定时保持慢速横移，避免 W 与停步复核轮流触发。真实离岸仍优先纠偏。
+        if y >= self._NEAR or cove_pinned or nearshore_wave_hold or (not falling and self._steady_shore(obs)):
             self._returning = False
             self._last_approach = None
             self._slide_until = 0.
@@ -1020,6 +1032,20 @@ class CoastlineVisualNavigator:
             for k in keys:
                 inp.key_up(k)
 
+    @staticmethod
+    def _patrol_target(candidates: list[FishShadowCandidate], frame: Frame,
+                       previous: tuple[int, int] | None) -> FishShadowCandidate | None:
+        """跳过远角目标，再从已按筛选偏好排序的候选中复核同一条鱼。"""
+        visible = [c for c in candidates if c.center[1] >= frame.height * .22
+                   or abs(c.center[0] - frame.width * .5) <= frame.width * .20]
+        if not visible:
+            return None
+        if previous is not None:
+            closest = min(visible, key=lambda c: math.dist(c.center, previous))
+            if math.dist(closest.center, previous) <= frame.width * .08:
+                return closest
+        return visible[0]
+
     def patrol_step_until_fish(self, max_duration_sec: float = 5.5, min_walk_sec: float = 1.0) -> bool:
         """沿海岸线切线方向大步移动寻路找鱼；仅当连续确认看见真实黑鱼影时才停步返回 True。"""
         t_start = time.perf_counter()
@@ -1033,6 +1059,7 @@ class CoastlineVisualNavigator:
         sprinting = False
         adjust_key: str | None = None
         first_pier: PierView | None = None
+        empty_frames = far_frames = approach_frames = confirm_frames = 0
         fish_streak = 0
         last_fish_pt: tuple[int, int] | None = None
 
@@ -1093,25 +1120,28 @@ class CoastlineVisualNavigator:
                     frame, max_y_ratio=PATROL_SCAN_BOTTOM if self.context.is_live else 1.,
                     patrol_sides=self.context.is_live)
                 obs = self.context.fish_detector.extract_coastline(frame)
-                if (not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None
-                        and (not self.context.is_live or self.can_lock_fish(obs))):
-                    pt = fish_res.box.center
-                    # 巡逻时暂缓锁定极远且贴边的鱼影，避免先猛转抢镜再丢失回甩；横跑靠近后即可正常锁定。
-                    far_edge = (
-                        self.context.is_live
-                        and pt[1] < frame.height * 0.22
-                        and abs(pt[0] / max(1.0, float(frame.width)) - 0.5) > 0.20
-                    )
-                    if far_edge:
-                        fish_streak = 0
-                        last_fish_pt = None
-                    elif last_fish_pt is None or math.hypot(pt[0] - last_fish_pt[0], pt[1] - last_fish_pt[1]) <= frame.width * 0.08:
+                target = None
+                if not skip_cooldown and elapsed >= min_walk_sec:
+                    if not fish_res.hit or fish_res.box is None:
+                        empty_frames += 1
+                    elif self.context.is_live and not self.can_lock_fish(obs):
+                        approach_frames += 1
+                    else:
+                        target = fish_res.detail.get("best")
+                        if self.context.is_live:
+                            candidates = fish_res.detail.get("candidates") or ([target] if target else [])
+                            target = self._patrol_target(candidates, frame, last_fish_pt)
+                            if target is None:
+                                far_frames += 1
+                if target is not None:
+                    pt = target.center
+                    if last_fish_pt is None or math.dist(pt, last_fish_pt) <= frame.width * .08:
                         fish_streak += 1
                     else:
                         fish_streak = 1
-                    if not far_edge:
-                        last_fish_pt = pt
-                    if not far_edge and self.context.is_live and fish_streak < required_confirm:
+                    last_fish_pt = pt
+                    if self.context.is_live and fish_streak < required_confirm:
+                        confirm_frames += 1
                         # 首帧即制动。奔跑到下一帧时目标可能已经滑出视野。
                         self._release_keys()
                         moving_strafe = sprinting = False
@@ -1128,7 +1158,7 @@ class CoastlineVisualNavigator:
                         adjust_key = None
                         self.reset_sea_search()
                         self.reset_turn_state()
-                        self.context.target_fish = fish_res.detail.get("best")
+                        self.context.target_fish = target
                         if self.context.is_live and self.context.target_fish is not None:
                             self.context.patrol_lock = (frame.timestamp, self.context.target_fish)
                         self.context.publish_preview(frame, fish_res.overlays, stage="CoastFishLocked")
@@ -1272,6 +1302,9 @@ class CoastlineVisualNavigator:
                     return False
         finally:
             self._release_keys()
+        if self.context.is_live and not self.context.is_stopped() and time.perf_counter() >= deadline:
+            logger.info("巡岸 %.0f 秒未锁定，按帧统计：未见鱼影 %d，离岸较远 %d，边角远鱼 %d，等待复核 %d",
+                        max_duration_sec, empty_frames, approach_frames, far_frames, confirm_frames)
         return False
 
 

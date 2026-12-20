@@ -15,6 +15,7 @@ if str(SRC_DIR) not in sys.path:
 
 from petit_fish.core.config import load_config
 from petit_fish.core.types import Frame
+from petit_fish.vision.cast_aim import follow_shadow
 from petit_fish.vision.fish_shadow import FishShadowDetector
 from petit_fish.vision.pier import inspect_pier
 
@@ -62,6 +63,50 @@ class TestAllWeatherSea(unittest.TestCase):
                 self.assertGreater(obs.water_ratio, 0.20, f"{name}: sea ratio too low")
                 res = self.det.detect(Frame(im))
                 self.assertTrue(res.hit, f"{name}: fish shadow missed")
+                tracked = follow_shadow(Frame(im), res.box.center)
+                self.assertIsNotNone(tracked, name)
+                self.assertAlmostEqual(tracked[0], 640, delta=5)
+                self.assertAlmostEqual(tracked[1], 235, delta=5)
+
+    def test_morning_to_noon_water_changes_during_aim(self):
+        # 同一目标经过青绿到蓝色的水面。沿用上一次跟踪坐标，不依赖时钟。
+        previous = (400, 172)
+        for i, hue in enumerate((91, 85, 82, 83, 87, 93, 96, 99)):
+            with self.subTest(hue=hue):
+                hsv = np.full((600, 960, 3), (hue, 176, 167), np.uint8)
+                hsv[255:] = (26, 137, 178)
+                x = 400 + 7*i
+                cv2.ellipse(hsv, (x, 172), (22, 11), 20, 0, 360, (hue+2, 159, 88), -1)
+                frame = Frame(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+                r = self.det.detect(frame, patrol_sides=True)
+                self.assertTrue(r.hit)
+                self.assertAlmostEqual(r.box.center[0], x, delta=5)
+                previous = follow_shadow(frame, previous)
+                self.assertIsNotNone(previous)
+                self.assertAlmostEqual(previous[0], x, delta=5)
+                coast = self.det.extract_coastline(frame)
+                self.assertTrue(coast.coast_fitted)
+                self.assertAlmostEqual(coast.coast_y_center_norm, .425, delta=.025)
+
+    def test_teal_water_glare_and_shallow_grass_do_not_become_fish(self):
+        hsv = np.full((600, 960, 3), (83, 168, 172), np.uint8)
+        hsv[245:] = (60, 130, 168)
+        hsv[275:315, 300:375] = (80, 130, 112)
+        cv2.ellipse(hsv, (560, 166), (36, 13), -15, 0, 360, (88, 99, 212), -1)
+        frame = Frame(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+        self.assertFalse(self.det.detect(frame, patrol_sides=True).hit)
+        self.assertIsNone(follow_shadow(frame, (560,166)))
+        self.assertLess(self.det.extract_coastline(frame).coast_y_center_norm, .43)
+
+    def test_orange_sunset_needs_depth_gradient_not_flat_sand(self):
+        hsv = np.full((600, 960, 3), (7, 173, 182), np.uint8)
+        hsv[:260] = (6, 139, 135)
+        flat = Frame(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+        self.assertFalse(self.det.extract_coastline(flat).has_water)
+        hsv[:260, :, 2] = np.linspace(151, 95, 260, dtype=np.uint8)[:, None]
+        coast = Frame(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+        self.assertTrue(self.det.extract_coastline(coast).has_water)
+        self.assertFalse(self.det.detect(coast, patrol_sides=True).hit)
 
     def test_inland_grass_sand_snow_pine_wood_never_treated_as_sea(self) -> None:
         negatives = [
@@ -103,6 +148,7 @@ class TestAllWeatherSea(unittest.TestCase):
         cv2.ellipse(with_fish, (680, 260), (24, 10), 0, 0, 360, (46, 52, 68), -1)
         res_fish = self.det.detect(Frame(with_fish))
         self.assertTrue(res_fish.hit, "Dark fish shadow on pink sunset sea should be detected")
+        self.assertIsNotNone(follow_shadow(Frame(with_fish), res_fish.box.center))
 
     def test_twilight_sea_extends_from_weak_ripples_to_flat_violet_shore(self):
         img = np.full((600, 960, 3), (42, 55, 174), np.uint8)
