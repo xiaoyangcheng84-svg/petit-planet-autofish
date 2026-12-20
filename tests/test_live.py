@@ -504,3 +504,47 @@ class TestLive(unittest.TestCase):
         sig_m = CoastlineVisualNavigator._scene_signature(scene_moved)
         self.assertGreater(CoastlineVisualNavigator._scene_similarity(sig_a, sig_j), 0.85)
         self.assertLess(CoastlineVisualNavigator._scene_similarity(sig_a, sig_m), 0.50)
+
+    def test_solid_ring_handles_luminous_fish_bridging_center(self):
+        from petit_fish.vision.cast_aim import solid_ring
+        img = water()
+        # 实线圈 + 高亮发光稀有鱼横跨上沿并连接到中心浮漂 (90, 73)
+        cv2.ellipse(img, (640, 308), (60, 38), 0, 0, 360, (245, 250, 245), 3)
+        cv2.ellipse(img, (640, 286), (12, 26), 0, 0, 360, (185, 250, 245), -1)
+        self.assertTrue(solid_ring(Frame(img), (640, 300)))
+
+        # 虚线圈即使周围有明亮鱼体也不得误判为实线圈
+        dashed = water()
+        for deg in range(0, 360, 20):
+            cv2.ellipse(dashed, (640, 308), (60, 38), 0, deg, deg + 9, (245, 250, 245), 3)
+        cv2.ellipse(dashed, (640, 262), (12, 20), 0, 0, 360, (185, 250, 245), -1)
+        self.assertFalse(solid_ring(Frame(dashed), (640, 300)))
+
+    def test_luminous_rare_fish_detected_and_tracked(self):
+        from petit_fish.vision.cast_aim import follow_shadow
+        f = ready()
+        # 在平滑海面上绘制浅黄绿高亮发光稀有鱼影（外围金绿光晕 + 纯白高亮度核，模拟实机发光鱼）
+        cv2.ellipse(f.image, (620, 260), (11, 22), 15, 0, 360, (175, 252, 244), -1)
+        cv2.ellipse(f.image, (620, 260), (6, 14), 15, 0, 360, (205, 255, 250), -1)
+        res = scan_ready(self.ctx, f)
+        self.assertTrue(res.hit)
+        best = res.detail["best"]
+        self.assertTrue(best.is_gold)
+        self.assertEqual(best.label, "gold_fish")
+        self.assertLess(abs(best.center[0] - 620), 15)
+        self.assertLess(abs(best.center[1] - 260), 15)
+
+        # 拖竿期间使用 luminous=True 可稳定跟踪移动后的发光鱼
+        moved = ready()
+        cv2.ellipse(moved.image, (636, 252), (11, 22), 15, 0, 360, (175, 252, 244), -1)
+        cv2.ellipse(moved.image, (636, 252), (6, 14), 15, 0, 360, (205, 255, 250), -1)
+        pt = follow_shadow(moved, (620, 260), luminous=True)
+        self.assertIsNotNone(pt)
+        self.assertLess(abs(pt[0] - 636), 12)
+        self.assertLess(abs(pt[1] - 252), 12)
+
+        # 湖面/海面正常均匀低饱和阳光反光斑 (H≈30, S≈29, V≈247) 不得误识别为发光稀有鱼
+        glare = ready()
+        cv2.ellipse(glare.image, (620, 260), (22, 10), 0, 0, 360, (219, 247, 247), -1)
+        glare_res = scan_ready(self.ctx, glare)
+        self.assertFalse(glare_res.hit)

@@ -204,7 +204,18 @@ class WindowManager:
         try:
             if win32gui.IsIconic(hwnd):
                 win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            win32gui.SetForegroundWindow(hwnd)
+            fg = win32gui.GetForegroundWindow()
+            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            fg_tid = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
+            attached = False
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(ctypes.windll.user32.AttachThreadInput(fg_tid, cur_tid, True))
+            try:
+                win32gui.BringWindowToTop(hwnd)
+                win32gui.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    ctypes.windll.user32.AttachThreadInput(fg_tid, cur_tid, False)
         except Exception:
             try:
                 win32gui.ShowWindow(hwnd, win32con.SW_SHOW)

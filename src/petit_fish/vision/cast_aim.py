@@ -24,7 +24,7 @@ def solid_ring(frame: Frame, marker: Point) -> bool:
     """浮漂周围必须有连续包围浮漂的亮椭圆。容忍鱼鳍或水波造成的 1~3px 微小断口，但拒绝虚线圈。"""
     crop = _patch(frame, marker, 90, 65)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    for mask in (
+    for mask_idx, mask in enumerate((
         cv2.inRange(gray, 150, 255),
         cv2.morphologyEx(
             (((gray >= 142) | ((gray >= 122) & (cv2.subtract(gray, cv2.GaussianBlur(gray, (15, 15), 0)) >= 16)))
@@ -32,23 +32,53 @@ def solid_ring(frame: Frame, marker: Point) -> bool:
             cv2.MORPH_CLOSE,
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
         ),
-    ):
-        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-        for c in contours:
+    )):
+        contours, hier = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        if hier is None:
+            continue
+        for idx, c in enumerate(contours):
             area = cv2.contourArea(c)
-            if 3600 < area < 11000 and cv2.pointPolygonTest(c, (90, 73), False) > 0:
-                x, y, w, h = cv2.boundingRect(c)
-                if 88 <= w <= 156 and 38 <= h <= 98 and abs(x + w / 2 - 90) < 13 and abs(y + h / 2 - 73) <= 15:
-                    return True
+            if not (3600 < area < 11000):
+                continue
+            x, y, w, h = cv2.boundingRect(c)
+            if not (88 <= w <= 156 and 38 <= h <= 98 and abs(x + w / 2 - 90) < 13 and abs(y + h / 2 - 73) <= 15):
+                continue
+            if cv2.pointPolygonTest(c, (90, 73), False) > 0:
+                return True
+            # 高亮发光稀有鱼横跨实线圈上沿并与中心浮漂相连时，实线圈内孔会被局部凹陷，
+            # 但外围白圈仍严格闭合（存在父轮廓 hier[3]>=0），用内孔凸包校验中心即可放行且绝不误判虚线圈。
+            if mask_idx == 0 and hier[0][idx][3] >= 0 and cv2.pointPolygonTest(cv2.convexHull(c), (90, 73), False) > 0:
+                return True
     return False
 
 
-def follow_shadow(frame: Frame, previous: Point, shoal: bool = False) -> Point | None:
-    """只更新已确认目标。缩放镜头、虚线圈或浮漂将暗核切开时，合并附近残留的碎片。"""
+def follow_shadow(frame: Frame, previous: Point, shoal: bool = False, luminous: bool = False) -> Point | None:
+    """只更新已确认目标。缩放镜头、虚线圈或浮漂将暗核切开时，合并附近残留的碎片；同时支持高亮发光鱼影追踪。"""
     r = 104
     crop = _patch(frame, previous, r, r)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
     h, s, v = cv2.split(hsv)
+    if luminous:
+        glow = ((h >= 20) & (h <= 66) & (s >= 24) & (s <= 165) & (v >= 218)).astype(np.uint8)
+        glow = cv2.morphologyEx(glow, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        _, glabels, gstats, gcenters = cv2.connectedComponentsWithStats(glow)
+        gparts = []
+        for j, (_, _, w, ht, area) in enumerate(gstats):
+            if not j or not (14 <= area <= 4200 and 3 <= w <= 95 and 3 <= ht <= 95):
+                continue
+            comp_s = s[glabels == j]
+            if comp_s.size == 0 or float(np.percentile(comp_s, 85)) < 42.0:
+                continue
+            gx, gy = gcenters[j] - r
+            if math.hypot(gx, gy) <= 68:
+                gparts.append((gx, gy, float(area)))
+        if gparts:
+            gx, gy, _ = max(gparts, key=lambda p: p[2] / (1 + (p[0] ** 2 + p[1] ** 2) / 600))
+            gparts = [p for p in gparts if math.hypot(p[0] - gx, p[1] - gy) <= 36]
+            if sum(p[2] for p in gparts) >= 24:
+                dx, dy = np.average([p[:2] for p in gparts], axis=0, weights=[p[2] for p in gparts])
+                scale = frame.height / 800
+                return round(previous[0] + dx * scale), round(previous[1] + dy * scale)
     sea = (h >= 86) & (h <= 119) & (s > 74) & (v > 27) & (v < 225)
     cool = cool_water(hsv)
     # 先在目标周围重新测光。水色从蓝转青时，不能只用偏蓝的少量鱼身像素估计背景。

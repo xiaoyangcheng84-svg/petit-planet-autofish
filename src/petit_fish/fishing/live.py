@@ -88,7 +88,12 @@ def align(ctx: FishingContext, target: tuple[int, int], use_current: bool = Fals
                     continue
                 if target[1] <= frame.height * .235 and not (frame.width*.24 < x < frame.width*.84):
                     continue
-                pt = follow_shadow(frame, (round(x), target[1]), ctx.target_fish.label == "shoal")
+                pt = follow_shadow(
+                    frame,
+                    (round(x), target[1]),
+                    ctx.target_fish.label == "shoal",
+                    luminous=ctx.target_fish.is_gold,
+                )
                 if pt is None or not (y_lo <= pt[1] <= y_hi):
                     continue
                 if not (lo - pad < pt[0] < hi + pad) or abs(pt[1] - target[1]) >= frame.height * .12:
@@ -194,7 +199,8 @@ def prepare_cast_pose(ctx: FishingContext, target: tuple[int, int]) -> tuple[int
     if post is None or classify_hud(post) != Hud.READY:
         return None
     shoal = bool(ctx.target_fish and ctx.target_fish.label == "shoal")
-    tracked = follow_shadow(post, target, shoal)
+    luminous = bool(ctx.target_fish and ctx.target_fish.is_gold)
+    tracked = follow_shadow(post, target, shoal, luminous=luminous)
     if tracked is not None:
         return tracked
     cands = _find_fish(ctx, post, after_step=True).detail.get("candidates", [])
@@ -259,6 +265,7 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
         return False
     scale = initial.height/800
     shoal = ctx.target_fish.label == "shoal"
+    luminous = bool(ctx.target_fish.is_gold)
     marker = None
     matched = False
     near_enough = False
@@ -291,7 +298,7 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
                 aiming = True
             # 没出现浮漂时保留提示。力气耗尽的动画有时会短暂切换鱼竿图标。
             if marker is None and ctx.config.settle.auto_eat_food:
-                if low_stamina_hud(frame):
+                if low_stamina_hud(frame) and can_eat(ctx):
                     exhausted = True
                     break
                 if banner is None and (now-start >= next_notice or hud == Hud.UNKNOWN):
@@ -305,7 +312,7 @@ def cast(ctx: FishingContext, target: tuple[int, int]) -> bool:
                 break
             if (now-start)*1000 >= cfg.max_hold_ms:
                 break
-            current = follow_shadow(frame, target, shoal)
+            current = follow_shadow(frame, target, shoal, luminous=luminous)
             if current is not None:
                 target = current
                 last_seen = now

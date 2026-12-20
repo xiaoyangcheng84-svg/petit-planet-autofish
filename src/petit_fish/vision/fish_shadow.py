@@ -361,6 +361,8 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     i, j = y-y0, x-x0
     hue, sat, val = cv2.split(patch)
     body = patch[i:i+h, j:j+w]
+    if candidate.is_gold and body.size and float(np.percentile(body[:, :, 2], 82)) >= 225.0:
+        return False
     core = body[body[:,:,2] <= np.percentile(body[:,:,2], 18)]
     if _bridge_shadow(image, box, core):
         return True
@@ -414,19 +416,22 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     if different and h > 1.8*w and (structure.mean() > .24 or np.mean((th < 55) & (ts > 40)) > .28):
         return True
 
-    # 水草向周围延伸并呈青绿色。保留颜色明显比周围水草偏蓝的真鱼。
+    # 水草向周围延伸并呈青绿色。保留颜色明显比周围水草偏蓝、或开阔海面 (H>=91) 中暗核反差极大 (>=52) 的真鱼。
     vegetation = (hue >= 63) & (hue <= 95) & (sat >= 125)
     green = vegetation[ring]
     if green.mean() < .17:
         return False
     local_h = float(np.median(hue[ring]))
     # 鱼尾、邻鱼和偶发反光会拉高标准差。用外围水色的中间 80% 判断是否连片，
-    # 仅放行深色独立鱼身，保留上面的桥柱、投影和近岸校验。
+    # 仅放行深色独立鱼身，同时保留开阔蓝海 (H>=91) 中极高反差真鱼的放行。
     if (76 <= local_h <= 96 and abs(ch-local_h) <= 5 and cs >= 120
             and np.median(sat[ring]) >= 126 and np.median(val[ring]) >= 100
             and np.median(core[:, 2]) <= .80*np.median(val[ring])
             and np.ptp(np.percentile(hue[ring], [10, 90])) <= 5
             and np.ptp(np.percentile(val[ring], [10, 90])) <= 19):
+        return False
+    v_drop = float(np.median(val[ring]) - np.median(core[:, 2]))
+    if local_h >= 91.0 and v_drop >= 52.0:
         return False
     return (ch <= 98 and ch <= local_h+2.5 and cs >= 155
             and (np.std(val[ring]) >= 5 or np.std(hue[ring]) >= 2))
@@ -1186,7 +1191,84 @@ class FishShadowDetector:
                     grown = _expand_night_box(candidates[j].box, offset, hsv, water_mask, local_v, med_h, med_s)
                     if grown != candidates[j].box:
                         candidates[j] = replace(candidates[j], box=grown)
+        if water_mask is not None:
+            for glow_cand in self._detect_glowing_fish(hsv, water_mask, offset):
+                if all(math.dist(c.center, glow_cand.center) > 28 for c in candidates):
+                    candidates.append(glow_cand)
         return candidates, water_mask
+
+    @staticmethod
+    def _detect_glowing_fish(
+        hsv: np.ndarray,
+        water_mask: np.ndarray,
+        offset: PixelRect,
+    ) -> list[FishShadowCandidate]:
+        """识别海面/近岸浪带上的高亮发光稀有鱼影（浅金/浅黄绿发光体，亮度高于海面而非暗影）。"""
+        h, w = hsv.shape[:2]
+        if water_mask is None or cv2.countNonZero(water_mask) < 400:
+            return []
+        H, S, V = cv2.split(hsv)
+        # 发光稀有鱼影：浅黄/浅黄绿高亮度发光体，与青白色浪花及低饱和湖面阳光反光区分
+        glow = ((H >= 20) & (H <= 66) & (S >= 22) & (S <= 165) & (V >= 218)).astype(np.uint8) * 255
+        # 允许出现在平滑海面及其紧邻的近岸白浪带（向外扩张 26px，仍严格排除远处干沙滩）
+        sea_zone = cv2.dilate(water_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (53, 53)))
+        glow = cv2.bitwise_and(glow, sea_zone)
+        glow = cv2.morphologyEx(glow, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+        glow = cv2.morphologyEx(glow, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+
+        contours, _ = cv2.findContours(glow, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        roi_area = float(max(1, h * w))
+        results: list[FishShadowCandidate] = []
+        for cnt in contours:
+            area = float(cv2.contourArea(cnt))
+            if area < 28.0 or area / roi_area > 0.015:
+                continue
+            bx, by, bw, bh = cv2.boundingRect(cnt)
+            if min(bw, bh) < 5 or max(bw, bh) < 11:
+                continue
+            if max(bw, bh) / float(max(1, min(bw, bh))) > 4.5:
+                continue
+            sub_mask = glow[by : by + bh, bx : bx + bw] > 0
+            sub_s = S[by : by + bh, bx : bx + bw][sub_mask]
+            sub_v = V[by : by + bh, bx : bx + bw][sub_mask]
+            # 1) 必须包含纯白高亮度发光核（V>=236 占比 >= 25% 且 P90 >= 252），排除普通阳光反光与亮草地
+            if sub_v.size < 18 or float((sub_v >= 236).mean()) < 0.25 or float(np.percentile(sub_v, 90)) < 252.0:
+                continue
+            # 2) 阳光反光为均匀低饱和米白色（S_med≈28..32, S_p85<=35），亮草地为高饱和实色（S_med>100）；
+            #    真实发光稀有鱼自带明显的黄绿/金黄发光色带（S_med=37..85, S_p85>=47, S_max>=56）及外围金绿光晕
+            s_med = float(np.median(sub_s))
+            s_p85 = float(np.percentile(sub_s, 85))
+            if not (37.0 <= s_med <= 85.0 and s_p85 >= 47.0 and int(sub_s.max()) >= 56):
+                continue
+            hx1, hy1 = max(0, bx - 4), max(0, by - 4)
+            hx2, hy2 = min(w, bx + bw + 4), min(h, by + bh + 4)
+            halo_mask = (H[hy1:hy2, hx1:hx2] >= 22) & (H[hy1:hy2, hx1:hx2] <= 68) & (V[hy1:hy2, hx1:hx2] >= 180)
+            if int((S[hy1:hy2, hx1:hx2][halo_mask] >= 48).sum()) < 30:
+                continue
+            # 周围上下文校验：外环需紧邻真实海水，且不能落在橙红沙滩上
+            pad = 22
+            x1, y1 = max(0, bx - pad), max(0, by - pad)
+            x2, y2 = min(w, bx + bw + pad), min(h, by + bh + pad)
+            sea_near = cv2.countNonZero(water_mask[y1:y2, x1:x2]) / float(max(1, (x2 - x1) * (y2 - y1)))
+            if sea_near < 0.16:
+                continue
+            patch_h = H[y1:y2, x1:x2]
+            patch_s = S[y1:y2, x1:x2]
+            patch_v = V[y1:y2, x1:x2]
+            dry_sand = ((patch_h <= 18) | (patch_h >= 170)) & (patch_s >= 60) & (patch_v >= 110)
+            if float(dry_sand.mean()) > 0.20:
+                continue
+
+            results.append(
+                FishShadowCandidate(
+                    box=PixelRect(offset.x + bx, offset.y + by, bw, bh),
+                    confidence=0.92,
+                    is_gold=True,
+                    area_ratio=round(area / roi_area, 5),
+                    label="gold_fish",
+                )
+            )
+        return results
 
     def detect(self, frame: Frame, *, max_y_ratio: float = 1., patrol_sides: bool = False) -> RecognitionResult:
         # 统一归一化到标准工作宽度 960px 运行视觉分割，保证 1080p / 2.5K / 4K 核尺度完全一致且提速 4~6 倍
