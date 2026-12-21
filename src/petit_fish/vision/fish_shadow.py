@@ -20,7 +20,9 @@ from petit_fish.core.types import (
     PixelRect,
     RecognitionResult,
 )
-from petit_fish.vision.dusk import brown_water, calm_shallows, dusk_body, side_shadow
+from petit_fish.vision.day_sea import day_bodies, daylight_water
+from petit_fish.vision.dusk import brown_water, calm_shallows, dusk_body, olive_surface, side_shadow, sunset_bodies
+from petit_fish.vision.pond import PondView, extra_water, pond_body, pond_green, sunlit_body
 from petit_fish.vision.recognizers import ONNXYOLODetector, build_hsv_mask
 from petit_fish.vision.roi import crop_normalized
 
@@ -28,6 +30,7 @@ logger = logging.getLogger("petit_fish.vision.fish")
 
 # 寻鱼和转镜复核必须使用同一个下沿，否则边缘鱼影会在停步后消失。
 PATROL_SCAN_BOTTOM = .56
+_DENSE_FARM_TARGETS = 16
 
 
 @dataclass
@@ -98,6 +101,25 @@ def _segment_sunset_rippled_sea(
         if px2 > px1 and py2 > py1:
             seed[py1:py2, px1:px2] = 0
 
+    # 橙色天光下，远浪比近海饱和度高。只接纳有多排横纹、且连接暗红近海的浪带。
+    # 不把同样偏橙的天空、沙地和珊瑚直接放进水色范围。
+    orange_waves = None
+    if cv2.countNonZero(cv2.inRange(hsv, (3, 123, 85), (14, 183, 201))) > .045*h*w:
+        orange = (hue <= 14) & (S >= 63) & (S <= 186) & (V >= 61) & (V <= 205)
+        orange[:ui_y2, :ui_x2] = False
+        orange[py1:py2, px1:px2] = False
+        crests = orange & (mean_gy >= 7) & (aniso >= 1.55) & (local_std >= 1.7) & (local_std <= 23.)
+        if (crests.mean() > .04 and (crests.mean(axis=1) > .12).sum() > .12*h
+                and (crests.mean(axis=0) > .08).sum() > .36*w):
+            band = orange & (cv2.blur(crests.astype(np.float32), (39, 27)) >= .16)
+            band = cv2.morphologyEx(band.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 13), np.uint8))
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(band)
+            dark = np.bincount(labels[(seed > 0) & (V < 112)], minlength=n)
+            active = (dark > .003*h*w) & (stats[:, 2] > .35*w) & (stats[:, 3] > .14*h)
+            active[0] = False
+            orange_waves = active[labels] & orange
+            seed[orange_waves & crests] = 255
+
     # 日落近岸呈低饱和灰紫色，只有远处带粉色的波峰有明显纹理。
     # 在大块灰紫水色内验证分散的水平波纹，再沿同色的平静水面延伸。
     b, g, r = cv2.split(crop.astype(np.int16))
@@ -149,6 +171,8 @@ def _segment_sunset_rippled_sea(
     ).astype(np.uint8) * 255
     if dusk is not None:
         water_cand[dusk] = 255
+    if orange_waves is not None:
+        water_cand[orange_waves] = 255
     water_cand = cv2.bitwise_or(water_cand, seed_clean)
     if ui_x2 > 0 and ui_y2 > 0:
         water_cand[:ui_y2, :ui_x2] = 0
@@ -174,6 +198,253 @@ def _segment_sunset_rippled_sea(
     return filled, pure_sea
 
 
+def segment_river(hsv, full_size, offset, config, *, walking=False):
+    """窄河和人工池独立测光，保留暗青色池底，去掉雪岸、立壁与人物。"""
+    hue, sat, val = cv2.split(hsv)
+    green = pond_green(hsv) > 0
+    surface = green | ((hue >= 72) & (hue <= 112) & (sat >= 75) & (val >= 25)
+                       & (val <= 235) & ((sat >= 116) | (hue < 100)))
+    # 雪地台阶的蓝色阴影也可能很平滑。要求周围有一片连续的深水或青绿水色。
+    evidence = surface & (green | (sat >= 151) | (val < 135) | ((hue <= 95) & (sat >= 105)))
+    surface &= cv2.blur(evidence.astype(np.float32), (35, 35)) > .22
+    surface |= olive_surface(hsv) > 0
+    fw, fh = full_size
+    surface[:max(0, round(fh*(.23 if walking else .33))-offset.y), :max(0, round(fw*.24)-offset.x)] = False
+    if len(config.exclude_player_box) == 4:
+        p = NormalizedROI(*config.exclude_player_box).to_pixels(fw, fh)
+        surface[max(0,p.y-offset.y):max(0,p.y2-offset.y), max(0,p.x-offset.x):max(0,p.x2-offset.x)] = False
+    mask = cv2.morphologyEx(surface.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    v = val.astype(np.float32)
+    smooth = cv2.blur(v*v, (11, 11)) - cv2.blur(v, (11, 11))**2 < 36
+    support = np.bincount(labels[smooth], minlength=len(stats))
+    good = (stats[:, cv2.CC_STAT_AREA] > .008*mask.size) & (support > .38*stats[:, cv2.CC_STAT_AREA])
+    good[0] = False
+    water = good[labels]
+    return water.astype(np.uint8)*255, (water & smooth).astype(np.uint8)*255
+
+
+def _river_bodies(hsv, water, offset, *, focus=None, walking=False):
+    """青绿色河面上的蓝鱼和水面亮度可接近，用周围水色验证独立鱼身。
+
+    长按抛竿时镜头拉近，鱼身偏青蓝（实测 H≈92~98，比周围水色高约 10）且会被
+    白色浮漂/实线圈切穿。白色 UI 像素不算鱼身：检索时用略宽色相并闭运算接回被
+    白圈断开的两段，统计鱼身/外环颜色时再剔除这些亮白像素。
+    """
+    for box in sunset_bodies(hsv, pond=True, walking=walking):
+        if np.mean(water[box.y:box.y2,box.x:box.x2] > 0) >= .60:
+            rect = PixelRect(offset.x+box.x, offset.y+box.y, box.w, box.h)
+            yield FishShadowCandidate(rect, .88, False, rect.area/water.size, "river_dusk")
+    hue_ch, sat_ch, val_ch = cv2.split(hsv)
+    # 白色浮漂与实线圈：低饱和高亮。只当作遮挡物，不当作鱼身。
+    overlay = ((sat_ch < 90) & (val_ch > 185)).astype(np.uint8) * 255
+    near_water = cv2.dilate(water, np.ones((13, 13), np.uint8))
+    water_px = hue_ch[water > 0]
+    water_hue = int(np.median(water_px)) if water_px.size else 86
+    # 随水色调整蓝色下限，保留深夜仅比水面偏蓝约 5 的鱼身。
+    hue_lo = min(102, max(88, water_hue + 5))
+    mask = cv2.inRange(hsv, (hue_lo, 118, 28), (118, 255, 155))
+    if water_hue <= 80 and water_px.size and np.median(sat_ch[water > 0]) < 100:
+        mask |= cv2.inRange(hsv, (84, 86, 28), (105, 255, 136))
+    nearby_hue = cv2.blur(hue_ch, (49, 49))
+    mask[(nearby_hue >= 98) & (sat_ch < 198)] = 0
+    mask &= near_water
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    # 行走帧的图宽是普通检测的 2/3，避免把相邻小鱼连成一块。
+    span = 7 if walking else 11
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (span, span)))
+    mask &= cv2.bitwise_or(water, cv2.bitwise_and(overlay, cv2.dilate(water, np.ones((9, 9), np.uint8))))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    regions = list(enumerate(stats[1:].tolist(), 1))
+    if focus and len(regions) >= _DENSE_FARM_TARGETS:
+        # 密集池先复核靠近当前抛竿方向的轮廓，找到足够多可达鱼身即可结束。
+        fx, fy = focus
+        def distance(item):
+            x, y, w, h, _ = item[1]
+            return abs(x+w/2-fx) + abs(y+h/2-fy)
+        regions.sort(key=distance)
+    min_area, narrow, long = (34, 4, 10) if walking else (72, 6, 15)
+    for k, (x, y, w, h, area) in regions:
+        if not (min_area <= area <= 6000 and narrow <= min(w, h) and long <= max(w, h) <= 160
+                and max(w, h) <= 4.5*min(w, h) and .24*w*h < area < .90*w*h):
+            continue
+        if min(x, y, mask.shape[0]-y-h, mask.shape[1]-x-w) < 7:
+            continue
+        roi = np.s_[y-7:y+h+7, x-7:x+w+7]
+        patch = hsv[roi]
+        ov = overlay[roi] > 0
+        occluded = bool(ov[7:-7, 7:-7].any())
+        rim = (water[roi] > 0) | ov
+        rim[7:-7, 7:-7] = False
+        if rim.sum() < (.62 if occluded else .78)*(rim.size-w*h):
+            continue
+        sea_rim = rim & ~ov
+        if not sea_rim.any():
+            continue
+        body = patch[(labels[roi] == k) & ~ov]
+        if len(body) < 24:
+            continue
+        hue, sat, val = np.median(body, axis=0)
+        bh, bs, bv = np.median(patch[sea_rim], axis=0)
+        rim_limit = 5.
+        if bh <= 80:
+            # 日照下鱼身下方还会有偏青的投影。仅用周围绿水测光，避免把投影
+            # 带来的色差误判成岸边杂色，同时要求鱼身本身有足够深的蓝色暗核。
+            green = sea_rim & (pond_green(patch) > 0)
+            if green.sum() < .48*sea_rim.sum():
+                continue
+            sea_rim = green
+            bh, bs, bv = np.median(patch[sea_rim], axis=0)
+            if (hue-bh < 10 or sat-bs < 15
+                    or (sunlit_body(patch, bv, bs)[(labels[roi] == k) & ~ov] > 0).mean() < .50):
+                continue
+            # 鱼身下方的青色投影会混进外环。沿用日间海鱼的相对暗核判据，
+            # 只有高对比、明显偏蓝的独立鱼身才容许周围绿水色相稍有起伏。
+            if hue-bh >= 16 and sat-bs >= 28 and val <= .66*bv and body[:, 2].std() <= 10:
+                rim_limit = 7.
+        # 桥下阴影里实测鱼身比水亮 16，色相只差 5，饱和度高约 30。
+        bright_blue = sat >= 180 and sat-bs >= 14 and hue-bh >= 3.5
+        night_blue = 95 <= bh <= 108 and bs >= 228 and hue-bh >= 5 and sat >= 154 and val <= bv-5
+        if ((not bright_blue and not night_blue and (hue-bh < 6 or val > bv+9))
+                or val > bv+36 or body[:, 2].std() > (32 if occluded else 12)
+                or patch[sea_rim, 0].std() > rim_limit):
+            continue
+        box = PixelRect(offset.x+x, offset.y+y, w, h)
+        yield FishShadowCandidate(box, .88, False, area/mask.size, "river_blue")
+
+
+def _night_pool_targets(hsv, offset, size, pool, limit, water):
+    """从深青水里分离高饱和的鱼身。用每条鱼自己的外环测光，避免把池底投影并入鱼群。"""
+    fw, fh = size
+    mask = cv2.inRange(hsv, (100, 204, 32), (110, 255, 118))
+    if cv2.countNonZero(mask) < 110:
+        return
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    bodies = []
+    for k, (x, y, w, h, area) in enumerate(stats[1:].tolist(), 1):
+        if not (38 <= area <= 4000 and min(w,h) >= 5 and 11 <= max(w,h) <= 100
+                and max(w,h) < 5*min(w,h) and .21*w*h <= area < .94*w*h):
+            continue
+        if min(x, y, mask.shape[1]-x-w, mask.shape[0]-y-h) < 8:
+            continue
+        box = PixelRect(offset.x+x, offset.y+y, w, h)
+        cx, cy = box.center
+        if not (.14*fw < cx < .86*fw and .18*fh < cy <= min(.65, limit)*fh):
+            continue
+        # 整个轮廓都要避开角色、鱼竿及任务栏。不能仅检查检测框中心。
+        if (box.x < .24*fw and box.y < .33*fh) or (
+                box.x < .57*fw and box.x2 > .43*fw and box.y2 > .39*fh):
+            continue
+        roi = np.s_[y-8:y+h+8, x-8:x+w+8]
+        if np.mean(water[roi][labels[roi] == k] > 0) < .92:
+            continue
+        patch = hsv[roi]
+        rim = cv2.inRange(patch, (79, 130, 24), (104, 255, 148)) > 0
+        rim[8:-8, 8:-8] = False
+        if rim.sum() < .80*(rim.size-w*h) or min(rim[:8].mean(), rim[-8:].mean()) < .55:
+            continue
+        body = patch[labels[roi] == k]
+        bh, bs, bv = np.median(patch[rim], axis=0)
+        hue, sat, val = np.median(body, axis=0)
+        if (hue-bh < 4 or (sat-bs < 10 and (bv-val < 11 or hue-bh < 6)) or body[:,2].std() >= 16
+                or not pool.clear(box.center, night=True)):
+            continue
+        if cy > .60*fh and area >= 220:
+            continue
+        bodies.append((box, area))
+    # 鱼群以最靠近群中心的真实鱼身为锚点，单独的大鱼保留自己的位置。
+    small = [(box, area) for box, area in bodies if area < 220]
+    used = set()
+    for box, _ in sorted(small, key=lambda item: abs(item[0].center[0]-fw/2)):
+        if box.center in used:
+            continue
+        group = [b for b, _ in small if b.center not in used and math.dist(b.center, box.center) <= 68]
+        if len(group) < 3:
+            continue
+        middle = np.median([b.center for b in group], axis=0)
+        anchor = min(group, key=lambda b: math.dist(b.center, middle))
+        used.update(b.center for b in group)
+        yield FishShadowCandidate(anchor, .88, False, sum(b.area for b in group)/mask.size, "shoal")
+    for box, area in bodies:
+        if area >= 145 and box.center not in used:
+            yield FishShadowCandidate(box, .86, False, area/mask.size, "river_blue")
+
+
+def _farm_fish(image, candidate):
+    """封闭渔场的鱼身在青色水底上呈蓝色。完整检查四周，排除树冠、岸影和堤坝。"""
+    box = candidate.box
+    x, y, w, h = box.x, box.y, box.w, box.h
+    if candidate.label == "river_dusk":
+        # 暮色鱼已核对过四周水色，不能再要求日间的高饱和蓝色鱼身。
+        return True
+    pad = 11
+    if min(x, y, image.shape[1]-x-w, image.shape[0]-y-h) < pad:
+        return False
+    patch = cv2.cvtColor(image[y-pad:y+h+pad, x-pad:x+w+pad], cv2.COLOR_BGR2HSV)
+    water = (cv2.inRange(patch, (74, 118, 26), (108, 255, 172)) | extra_water(patch)) > 0
+    rim = np.ones_like(water)
+    rim[pad:-pad, pad:-pad] = False
+    green = pond_green(patch) > 0
+    sunlit = green[rim].mean() > .48
+    if sunlit:
+        water |= green
+    if water[rim].mean() < .83 or min(water[:pad].mean(), water[-pad:].mean(),
+                                      water[:, :pad].mean(), water[:, -pad:].mean()) < .60:
+        return False
+    around = patch[rim & (green if sunlit else water)]
+    bh, bs, bv = np.median(around, axis=0)
+    deep = 101 < bh <= 106 and bs >= 150 and bv <= 85
+    if (bh > 101 and not deep) or around[:, 2].std() > 24:
+        return False
+    if not sunlit and around[:, 2].std() > 16:
+        # 雪岸立壁的下沿有时被水纹切成小块。蓝色深暗边在上方连续延伸。
+        top = np.median(patch[:pad][water[:pad]], axis=0)
+        bottom = np.median(patch[-pad:][water[-pad:]], axis=0)
+        if top[0] > bottom[0]+5 and top[2] < bottom[2]-25:
+            return False
+    body = patch[pad:-pad, pad:-pad]
+    if sunlit or deep or (bh < 95 and candidate.label != "shoal"):
+        core = pond_body(body, (bh, bs, bv))
+        if core.sum() < max(35, w*h*(.07 if candidate.label == "shoal" else .17)):
+            return False
+        hue, sat, val = np.median(body[core], axis=0)
+        if sunlit:
+            return hue-bh >= 10 and sat-bs >= 15 and body[:, :, 2][core].std() < 19
+        return (hue-bh >= 5 and (sat-bs >= 12 or bv-val >= 15)
+                and val <= bv+34 and body[:, :, 2][core].std() < 18)
+    core = cv2.inRange(patch, (101, 175, 22), (118, 255, 159))
+    blue = body[core[pad:-pad, pad:-pad] > 0]
+    if len(blue) < max(35, w*h*(.07 if candidate.label == "shoal" else .17)):
+        return False
+    hue, sat, val = np.median(blue, axis=0)
+    if candidate.label == "shoal":
+        # 整条堤影可能与水纹组合成“鱼群”。至少要有一个不贯穿窗口的独立鱼身。
+        if hue < 102 or hue-bh < 5:
+            return False
+        core = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        islands = cv2.connectedComponentsWithStats(core)[2][1:]
+        sizes = [area for cx, cy, cw, ch, area in islands.tolist()
+                 if cw < core.shape[1] and ch < core.shape[0] and cx < w+pad and cy < h+pad
+                 and cx+cw > pad and cy+ch > pad]
+        if max(sizes, default=0) < 32 and sum(area >= 13 for area in sizes) < 3:
+            return False
+    return (hue-bh >= 4 and (sat >= 211 or sat-bs >= 16)
+            and val <= bv+34 and blue[:, 2].std() < 18)
+
+
+def _sea_visible(shape, full_size, offset, config):
+    fw, fh = full_size
+    visible = np.ones(shape, bool)
+    visible[:max(0, round(.34*fh)-offset.y), :max(0, round(.24*fw)-offset.x)] = False
+    if len(config.exclude_player_box) == 4:
+        p = NormalizedROI(*config.exclude_player_box).to_pixels(fw, fh)
+        visible[max(0,p.y-offset.y):max(0,p.y2-offset.y),
+                max(0,p.x-offset.x):max(0,p.x2-offset.x)] = False
+    return visible
+
+
 def segment_smooth_water(
     crop: np.ndarray,
     config: FishShadowConfig,
@@ -181,6 +452,7 @@ def segment_smooth_water(
     offset: PixelRect,
     *,
     navigation: bool = False,
+    fish_cyan: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """从大片连续水面向局部浅水扩展。返回可搜索区域及用于测光的纯水像素。"""
     h, w = crop.shape[:2]
@@ -196,12 +468,7 @@ def segment_smooth_water(
     std = np.sqrt(np.maximum(0., cv2.blur(gray*gray, (11, 11))-mean*mean))
     # 去除缓慢变化的深浅渐变，量化草叶、碎石和发光水草的细纹。
     grain = cv2.blur(np.abs(gray-cv2.blur(gray, (7, 7))), (23, 23))
-    visible = np.ones((h, w), bool)
-    visible[:max(0, round(.34*fh)-offset.y), :max(0, round(.24*fw)-offset.x)] = False
-    if len(config.exclude_player_box) == 4:
-        p = NormalizedROI(*config.exclude_player_box).to_pixels(fw, fh)
-        visible[max(0,p.y-offset.y):max(0,p.y2-offset.y),
-                max(0,p.x-offset.x):max(0,p.x2-offset.x)] = False
+    visible = _sea_visible((h, w), full_frame_size, offset, config)
 
     # 排除画面顶部高明低饱和平滑晴朗蓝天（防止平视机位把顶部蓝天误认成 7% 远海）
     sky = np.zeros((h, w), bool)
@@ -211,7 +478,11 @@ def segment_smooth_water(
 
     # 夜间沙滩和草地之间有一条暗蓝色过渡带，色相和海水接近。
     # 暗处要求足够的相对色差，亮处保留低饱和的阴天水面。
-    blue = ((hue >= 88) & (hue <= 125) & (b-r >= 18) & (b >= g-4)
+    # 晨光下 H=88~89 的青海常有 G-B=5~10，原先在鱼身周围形成断带。
+    # 只补足平滑的高饱和青水，后续仍检查连片面积、岸边纹理和鱼身。
+    fish_cyan = fish_cyan and not navigation
+    cyan = fish_cyan and (b >= g-10) & (b-r >= 55) & (sat >= 130) & (val >= 105) & (grain < 1.4)
+    blue = ((hue >= 88) & (hue <= 125) & (b-r >= 18) & ((b >= g-4) | cyan)
             & (val >= 32) & (val <= 242) & (sat >= 58) & (~sky)
             & ((g-r >= 12) | ((hue >= 100) & (b-g >= 13))))
     cap = float(np.clip(config.water_max_texture_std, 3., 8.))
@@ -276,6 +547,12 @@ def segment_smooth_water(
     # 鱼周围的金环可与人物遮罩相切。保留紧靠海面的环线，再有限填洞。
     gold = build_hsv_mask(crop, [config.gold_hsv]) > 0
     expanded = ((pure > 0) | (near & visible & (water_tone | glare | gold))).astype(np.uint8)*255
+    if fish_cyan and np.count_nonzero(cyan & (hue >= 88) & (hue <= 90)) > .035*h*w:
+        # 近岸鱼身使平滑度检测留下缺口。只补同色水包围、紧邻已确认海面的部分。
+        field = cv2.inRange(hsv, (86, 130, 60), (92, 255, 225))
+        support = cv2.blur(field, (37, 37)) >= 210
+        close_to_sea = cv2.dilate(core, np.ones((61, 61), np.uint8)) > 0
+        expanded[support & close_to_sea & visible & (field > 0)] = 255
     closed = cv2.morphologyEx(expanded, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(27, 23)))
     # 金环的外缘若已碰到遮罩，先验证环外有足够纯水，再单独填回环内部分。
     rings, _ = cv2.findContours(gold.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -297,6 +574,38 @@ def segment_smooth_water(
     closed[~visible] = 0
     pure[~visible] = 0
     return closed, pure
+
+
+def _exclude_snow_bank(frame, mask, offset):
+    """仅修正沿海导航掩码。由岸边连片白雪确认蓝色阴影，保留有浪纹的水面。"""
+    if not cv2.countNonZero(mask):
+        return mask
+    h, w = mask.shape
+    # 在小图上复核，连同识鱼区域下方的陆地一起看。
+    scale = min(1., 320/frame.width)
+    small = cv2.resize(frame.image, (round(frame.width*scale), round(frame.height*scale)))
+    hue, sat, val = cv2.split(cv2.cvtColor(small, cv2.COLOR_BGR2HSV))
+    snow = cv2.inRange(sat, 0, 52) & cv2.inRange(val, 174, 255)
+    if cv2.countNonZero(snow) < snow.size*.025:
+        return mask
+    snow = cv2.morphologyEx(snow, cv2.MORPH_OPEN, np.ones((7, 11), np.uint8))
+    snow[:round(len(snow)*.27)] = 0
+    if cv2.countNonZero(snow) < snow.size*.018:
+        return mask
+    shade = ((hue >= 97) & (hue <= 122) & (sat >= 40) & (sat <= 117)
+             & (val >= 144) & (cv2.absdiff(val, cv2.blur(val, (7, 7))) < 6))
+    shade = cv2.morphologyEx(shade.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(shade)
+    near = cv2.dilate(snow, np.ones((11, 11), np.uint8)) > 0
+    contact = np.bincount(labels[near], minlength=n)
+    reject = ((contact >= .65*stats[:, 2]) & (stats[:, 4] >= .012*shade.size)
+              & (stats[:, 2] >= .12*small.shape[1]))
+    reject[0] = False
+    if not reject.any():
+        return mask
+    ice = cv2.dilate(reject[labels].astype(np.uint8), np.ones((9, 9), np.uint8))
+    ice = cv2.resize(ice, (frame.width, frame.height), interpolation=cv2.INTER_NEAREST)
+    return cv2.bitwise_and(mask, mask, mask=1-ice[offset.y:offset.y+h, offset.x:offset.x+w])
 
 
 def _bridge_shadow(image: np.ndarray, box: PixelRect, core: np.ndarray) -> bool:
@@ -334,8 +643,20 @@ def _bridge_shadow(image: np.ndarray, box: PixelRect, core: np.ndarray) -> bool:
     return False
 
 
-def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> bool:
+def _shadow_core(body, candidate):
+    # 鱼群框里经常有超过八成的空水。取最暗的一小部分，避免把同亮度的整片水算进桥影。
+    if candidate.label == "shoal":
+        pixels = body.reshape(-1, 3)
+        count = min(len(pixels), max(8, round(.08*len(pixels))))
+        return pixels[np.argpartition(pixels[:, 2], count-1)[:count]]
+    return body[body[:, :, 2] <= np.percentile(body[:, :, 2], 18)]
+
+
+def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate, *, coastal=False) -> bool:
     """使用完整工作帧检查候选上方是否连接码头，以及暗部是否属于成片水草。"""
+    if candidate.label in ("river_blue", "river_dusk"):
+        # 已验证独立鱼身和周围水色，暗核验证会误删亮于水面的鱼。
+        return False
     box = candidate.box
     x, y, w, h = box.x, box.y, box.w, box.h
     x0, y0 = max(0, x-10), max(0, y-22)
@@ -343,7 +664,7 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     i, j = y-y0, x-x0
     hue, sat, val = cv2.split(patch)
     body = patch[i:i+h, j:j+w]
-    core = body[body[:,:,2] <= np.percentile(body[:,:,2], 18)]
+    core = _shadow_core(body, candidate)
     if _bridge_shadow(image, box, core):
         return True
     if candidate.is_gold:
@@ -391,12 +712,28 @@ def _attached_to_scenery(image: np.ndarray, candidate: FishShadowCandidate) -> b
     if different and h > 1.8*w and (structure.mean() > .24 or np.mean((th < 55) & (ts > 40)) > .28):
         return True
 
+    if coastal and 81 <= np.median(th) <= 106 and 140 <= np.median(ts) < 228 and np.median(tv) >= 132:
+        # 横向浅滩会被水域边界切出一条或多条暗纹。直接检查原图中暗纹下方的水色，
+        # 单鱼和聚合后的鱼群都必须有独立暗核，不能靠海面与海床之间的色差通过。
+        drop = np.median(tv) - np.median(core[:, 2])
+        if np.mean(daylight_water(below) > 0) < .70 and drop < 46:
+            return True
+        if (drop >= 50 and cs >= 120 and 81 <= ch <= 108
+                and np.mean(daylight_water(patch)[ring] > 0) >= .65):
+            return False
+
     # 水草向周围延伸并呈青绿色。保留颜色明显比周围水草偏蓝的真鱼。
     vegetation = (hue >= 63) & (hue <= 95) & (sat >= 125)
     green = vegetation[ring]
     if green.mean() < .17:
         return False
     local_h = float(np.median(hue[ring]))
+    # 青海和草的色相会重叠。鱼体与外圈有明显亮度落差、且四周绝大部分
+    # 是同色海水时，不让一两条高光拉高标准差后把整条鱼归为水草。
+    if (86 <= local_h <= 91 and 84 <= ch <= 96 and np.median(val[ring]) >= 110
+            and np.median(val[ring]) - np.median(core[:, 2]) >= 35
+            and np.mean((np.abs(hue[ring] - local_h) <= 3) & (sat[ring] >= 130)) >= .83):
+        return False
     return (ch <= 98 and ch <= local_h+2.5 and cs >= 155
             and (np.std(val[ring]) >= 5 or np.std(hue[ring]) >= 2))
 
@@ -482,7 +819,7 @@ def _night_shadow_supported(
     if ring.sum() < 64:
         return False
     inner = hsv[y:y+h, x:x+w]
-    dark = inner[inner[:,:,2] <= np.percentile(inner[:,:,2], 18)]
+    dark = _shadow_core(inner, candidate)
     hue, sat, value = np.median(dark, axis=0)
     around = patch[ring]
     bg_h, bg_s, bg_v = np.median(around, axis=0)
@@ -508,6 +845,7 @@ class FishShadowDetector:
         self._onnx: ONNXYOLODetector | None = None
         self._last_frame: Frame | None = None
         self._last_coast: CoastlineObservation | None = None
+        self._last_coast_has_cyan = False
         self._last_nav_frame: Frame | None = None
         self._last_nav_coast: CoastlineObservation | None = None
         self._try_load_onnx()
@@ -598,11 +936,16 @@ class FishShadowDetector:
         if crop.size == 0:
             return CoastlineObservation(False, 0.0, (0.5, 0.5), 0.5, 0.0, coast_fitted=False)
 
-        if frame is self._last_frame and self._last_coast is not None and self._last_coast.water_mask is not None:
+        # 寻鱼允许补齐青色浅滩内的鱼身。沿岸测距沿用 1.2.2 的水色条件，
+        # 不能把寻鱼补全的浅滩算成深水。没有青色候选时仍可直接复用同帧掩码。
+        if (frame is self._last_frame and not self._last_coast_has_cyan
+                and self._last_coast is not None and self._last_coast.water_mask is not None):
             base_water = self._last_coast.water_mask
         else:
-            base_water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height), offset)
+            base_water, _ = segment_smooth_water(crop, self.config, (work_frame.width, work_frame.height),
+                                                 offset, fish_cyan=False)
         nav_water = self._expand_navigation_waves(crop, base_water, (work_frame.width, work_frame.height), offset)
+        nav_water = _exclude_snow_bank(work_frame, nav_water, offset)
         obs = self._coast_geometry(nav_water, offset, work_frame)
         if obs.has_water and obs.water_ratio >= 0.06:
             self._last_nav_frame = frame
@@ -614,7 +957,7 @@ class FishShadowDetector:
         ncrop, noff = crop_normalized(work_frame, nav_roi)
         shallow, _ = segment_smooth_water(
             ncrop, self.config, (work_frame.width, work_frame.height), noff, navigation=True)
-        fallback = self._coast_geometry(shallow, noff, work_frame)
+        fallback = self._coast_geometry(_exclude_snow_bank(work_frame, shallow, noff), noff, work_frame)
         res_obs = fallback if fallback.water_ratio > obs.water_ratio else obs
         self._last_nav_frame = frame
         self._last_nav_coast = res_obs
@@ -696,7 +1039,7 @@ class FishShadowDetector:
     @staticmethod
     def _shoals(hsv: np.ndarray, water: np.ndarray, offset: PixelRect,
                 med_v: int, local_v: np.ndarray,
-                med_h: int = 98, med_s: int = 180) -> list[FishShadowCandidate]:
+                med_h: int = 98, med_s: int = 180, *, pond=False) -> list[FishShadowCandidate]:
         """群鱼由多个窄小暗影组成。分别验证每条，再按邻近关系聚合，避免放宽普通鱼面积门限。"""
         h, s, v = cv2.split(hsv)
         # 用防浪花污染的局部基准 local_v 封顶，避免夜海高亮青白浪花把 bg 拉高后将浪间空水误判成群鱼
@@ -710,6 +1053,14 @@ class FishShadowDetector:
             s_lo = max(24, min(142, med_s - 45))
         dark = ((water > 0) & hue_ok & (s > s_lo)
                 & (cv2.subtract(local_v, v) >= 7) & (cv2.subtract(bg, v) >= 10))
+        # 暗水中小鱼与水面的亮度差可能只有 6~10。仅给偏蓝且成群的独立鱼身补色差。
+        dim_school = 81 <= med_h <= 106 and 32 <= med_v <= 129 and med_s >= 145
+        if dim_school:
+            richer = (s >= med_s+13) if pond else False
+            dark |= ((water > 0) & (h >= med_h+4) & (h <= 115) & (s >= 148)
+                     & ((cv2.subtract(local_v, v) >= 6) | (richer & (v <= med_v+3))))
+        elif pond and 55 <= med_h <= 80:
+            dark |= (water > 0) & (sunlit_body(hsv, med_v, med_s) > 0)
         if (med_h >= 135 or med_h <= 18) and med_s < 115 and med_v < 155:
             # 晚霞下鱼群仍然偏青，只接受明显暗于周围的青色轮廓，不聚合暖色浪谷。
             if med_h >= 135:
@@ -719,12 +1070,24 @@ class FishShadowDetector:
             else:
                 dark = ((water > 0) & dusk_body(hsv)
                         & (cv2.subtract(local_v, v) >= 15) & (cv2.subtract(bg, v) >= 12))
-        _, _, stats, centers = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
+        _, labels, stats, centers = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
         valid = [j for j, (x, y, w, ht, area) in enumerate(stats) if j and 10 <= area <= 290
                  and 3 <= w <= 26 and 3 <= ht <= 38 and max(w, ht) >= min(w, ht) * 0.4]
         found = []
+        # 半径 58 的相邻小鱼只可能出现在本格或相邻八格，避免全图逐对比距离。
+        cells = {}
+        points = centers.tolist()
         for j in valid:
-            nearby = [q for q in valid if np.linalg.norm(centers[j]-centers[q]) < 58]
+            x, y = points[j]
+            cells.setdefault((int(x//58), int(y//58)), []).append(j)
+        grouped = set()
+        for j in valid:
+            x, y = points[j]
+            cx, cy = int(x//58), int(y//58)
+            if j in grouped:
+                continue
+            nearby = [q for a in range(cx-1, cx+2) for b in range(cy-1, cy+2)
+                      for q in cells.get((a, b), ()) if math.dist(points[j], points[q]) < 58]
             if len(nearby) < 2:
                 continue
             group = stats[nearby]
@@ -749,7 +1112,20 @@ class FishShadowDetector:
             core_drop = ring_lv - float(np.percentile(core, 15))
             req_drop = max(13.5, (21.0 if pair else 14.5) * min(1.0, max(0.85, ring_lv / 135.0)))
             if core_drop < req_drop:
-                continue
+                if not dim_school or pair or len(nearby) > 10:
+                    continue
+                # 仅允许至少三个独立、相近的小鱼身通过弱对比补检。拒绝长条、浪谷和过密噪点。
+                shapes = group[:, 2:4]
+                compact = ((shapes.max(axis=1) <= 4*shapes.min(axis=1))
+                           & (group[:, 4] >= 13) & (group[:, 4] <= 185))
+                if compact.sum() < 3 or np.std(v[ring]) > 10:
+                    continue
+                pixels = hsv[y:y2, x:x2][np.isin(labels[y:y2, x:x2], np.asarray(nearby)[compact])]
+                ch, cs, cv = np.median(pixels, axis=0)
+                bh, bs, bv = np.median(hsv[ring].reshape(-1, 3), axis=0)
+                if (ch < bh+4 or (bv-cv < 6 and not (pond and cs-bs >= 15 and cv <= bv+3))
+                        or pixels[:, 0].std() > 4 or pixels[:, 2].std() > 9):
+                    continue
             # 排除被高亮青白浪花网格包裹的空水孔洞（真鱼群即便紧贴浪缘，其暗核压降也远大于浪花空隙）
             foam_ratio = float(np.mean(v[ring] > cv2.add(local_v[ring], 14)))
             if foam_ratio > 0.28 or (foam_ratio > 0.14 and core_drop < 20.0):
@@ -757,6 +1133,7 @@ class FishShadowDetector:
             box = PixelRect(int(x+offset.x), int(y+offset.y), int(w), int(ht))
             if all(np.linalg.norm(np.subtract(f.center, box.center)) > 65 for f in found):
                 found.append(FishShadowCandidate(box, .82, False, float(group[:,4].sum()/v.size), "shoal"))
+                grouped.update(nearby)
         return found
 
     def _detect_with_onnx(self, crop: np.ndarray, offset: PixelRect) -> list[FishShadowCandidate]:
@@ -782,22 +1159,35 @@ class FishShadowDetector:
     def _detect_with_cv(
         self,
         crop: np.ndarray,
+        hsv: np.ndarray,
         offset: PixelRect,
         full_size: tuple[int, int],
+        river: bool = False,
+        *, pond: tuple[np.ndarray, np.ndarray] | None = None,
+        walking: bool = False,
     ) -> tuple[list[FishShadowCandidate], np.ndarray | None]:
         h, w = crop.shape[:2]
         if h < 16 or w < 16:
             return [], None
 
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
         water_mask: np.ndarray | None = None
         pure_sea: np.ndarray | None = None
         inner_water: np.ndarray | None = None
-        if self.config.use_water_mask:
-            water_mask, pure_sea = segment_smooth_water(crop, self.config, full_size, offset)
-            if cv2.countNonZero(water_mask) < int(h * w * 0.05) or cv2.countNonZero(pure_sea) < 250:
+        if river or pond is not None or self.config.use_water_mask:
+            if walking and pond is not None:
+                # 行走帧已有池水分割，复用同一份测光，避免再做一次海岸分割。
+                water_mask, pure_sea = pond
+            elif river:
+                water_mask, pure_sea = segment_river(hsv, full_size, offset, self.config)
+            else:
+                water_mask, pure_sea = segment_smooth_water(crop, self.config, full_size, offset)
+                if pond is not None:
+                    # 在海鱼的局部测光、明暗适配和鱼群检测之前补入淡水区。
+                    water_mask |= pond[0]
+                    pure_sea |= pond[1]
+            if cv2.countNonZero(water_mask) < int(h * w * (.015 if river else .05)) or cv2.countNonZero(pure_sea) < 250:
                 # 画面里没有足够的光滑海面 -> 直接判定无鱼影，立刻交给海岸线寻路找海面！
                 return [], water_mask
             inner_water = cv2.erode(water_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
@@ -883,11 +1273,21 @@ class FishShadowDetector:
             abs_v_cap = np.full_like(V, self.config.dark_v_max, dtype=np.uint8)
 
         ksize = max(75, (min(h, w) // 4) | 1)
-        bg_v = cv2.GaussianBlur(v_work, (ksize, ksize), 0)
+        if pond is not None and min(h, w) >= 128:
+            # 这里只需水面大尺度的背景亮度，鱼身、暗核和鱼群轮廓仍按原有分辨率判断。
+            coarse = cv2.resize(v_work, (w//4, h//4), interpolation=cv2.INTER_AREA)
+            kernel = max(3, round(ksize/4) | 1)
+            smooth = cv2.GaussianBlur(coarse, (kernel, kernel), .15*ksize/4)
+            bg_v = cv2.resize(smooth, (w, h), interpolation=cv2.INTER_LINEAR)
+        else:
+            bg_v = cv2.GaussianBlur(v_work, (ksize, ksize), 0)
         contrast = cv2.subtract(bg_v, V)
 
         # 实心黑鱼影判据：相对局部暗 >= eff_delta、绝对亮度 <= local_v - eff_delta、色相/饱和度跟随当前时段海面（支持0/179环形晚霞色相）
-        if 80 <= med_h <= 120 and med_s >= 120:
+        if river:
+            hue_ok = (H >= 72) & (H <= 115)
+            fish_s_lo = max(75, min(140, med_s-55))
+        elif 80 <= med_h <= 120 and med_s >= 120:
             hue_ok = (H >= 84) & (H <= 115)
             fish_s_lo = 140
         else:
@@ -1037,6 +1437,9 @@ class FishShadowDetector:
 
         # 若多条紧邻的小单鱼直接检出（如清晰鱼群），自动聚合成单个 shoal 目标以稳定瞄准鱼群中心
         small_idx = [i for i, c in enumerate(candidates) if not c.is_gold and c.label != "shoal" and c.area_ratio < 0.0022]
+        # 密集鱼群交给下方的局部检测。传递合并会把横跨池塘的鱼连成一条。
+        if len(small_idx) >= 8:
+            small_idx = []
         used_small: set[int] = set()
         merged_clusters: list[FishShadowCandidate] = []
         for i in small_idx:
@@ -1045,18 +1448,20 @@ class FishShadowDetector:
             cluster = [j for j in small_idx if j not in used_small and math.dist(candidates[i].center, candidates[j].center) <= 58]
             if len(cluster) >= 2:
                 # 闭包扩展同一鱼群内的相邻小鱼
-                changed = True
+                changed = pond is None and not river
                 while changed:
                     changed = False
                     for j in small_idx:
                         if j not in cluster and j not in used_small and any(math.dist(candidates[k].center, candidates[j].center) <= 48 for k in cluster):
                             cluster.append(j)
                             changed = True
-                used_small.update(cluster)
                 xs1 = min(candidates[k].box.x for k in cluster)
                 ys1 = min(candidates[k].box.y for k in cluster)
                 xs2 = max(candidates[k].box.x2 for k in cluster)
                 ys2 = max(candidates[k].box.y2 for k in cluster)
+                if xs2-xs1 > 112 or ys2-ys1 > 88:
+                    continue
+                used_small.update(cluster)
                 total_ratio = round(sum(candidates[k].area_ratio for k in cluster), 5)
                 merged_clusters.append(
                     FishShadowCandidate(
@@ -1071,7 +1476,8 @@ class FishShadowDetector:
             candidates = [c for idx, c in enumerate(candidates) if idx not in used_small] + merged_clusters
 
         if inner_water is not None and local_v is not None and (not is_warm_rippled_sea or twilight):
-            for group in self._shoals(hsv, inner_water, offset, med_v, local_v, med_h=med_h, med_s=med_s):
+            for group in self._shoals(hsv, inner_water, offset, med_v, local_v,
+                                      med_h=med_h, med_s=med_s, pond=pond is not None):
                 # _shoals 已验证至少 2 条独立小鱼构成鱼群；若其中有小单鱼碎片被主检测检出，统一替换为鱼群整体中心
                 overlapping_small = [
                     c for c in candidates
@@ -1097,37 +1503,165 @@ class FishShadowDetector:
                     grown = _expand_night_box(candidates[j].box, offset, hsv, water_mask, local_v, med_h, med_s)
                     if grown != candidates[j].box:
                         candidates[j] = replace(candidates[j], box=grown)
+        if (not river and pond is None and water_mask is not None and 82 <= med_h <= 103
+                and 140 <= med_s < 228 and 132 <= med_v <= 225):
+            visible = _sea_visible((h, w), full_size, offset, self.config)
+            for fish in day_bodies(hsv, water_mask, offset, med_v):
+                box = fish.box
+                x, y = box.x-offset.x, box.y-offset.y
+                if not visible[y:y+box.h, x:x+box.w].all():
+                    continue
+                # 浪线会把同一条鱼切成几小块。仅合并被完整鱼身覆盖的碎片，保留邻鱼。
+                parts = [c for c in candidates if box.x-4 <= c.center[0] <= box.x2+4
+                         and box.y-4 <= c.center[1] <= box.y2+4]
+                if any(c.is_gold or (c.label == "shoal" and c.box.area > box.area*1.5) for c in parts):
+                    continue
+                if len(parts) == 1 and parts[0].label != "shoal" and parts[0].box.area >= .75*box.area:
+                    continue
+                candidates = [c for c in candidates if c not in parts]
+                candidates.append(fish)
+        if not river and pond is None and water_mask is not None and is_warm_rippled_sea:
+            # 红褐海面上的青色鱼影有时与海水等亮，亮度差不足以给出暗核。
+            visible = _sea_visible(hsv.shape[:2], full_size, offset, self.config)
+            for b in sunset_bodies(hsv, pond=False):
+                if not visible[b.y:b.y2, b.x:b.x2].all():
+                    continue
+                if (water_mask[b.y-8:b.y2+8,b.x-8:b.x2+8] > 0).mean() < .58:
+                    continue
+                box = PixelRect(b.x+offset.x, b.y+offset.y, b.w, b.h)
+                if not any(math.dist(c.center, box.center) < 18 for c in candidates):
+                    candidates.append(FishShadowCandidate(box, .87, False, box.area/water_mask.size, "sea_dusk"))
+        if river and water_mask is not None:
+            # 水纹和河底石块形成的一组弱暗点会随波光跳动，不能单靠位移确认为鱼群。
+            green = pond_green(hsv) > 0
+            def separate(c):
+                if c.is_gold:
+                    return True
+                x, y, w, h = c.box.x-offset.x, c.box.y-offset.y, c.box.w, c.box.h
+                patch = hsv[y:y+h,x:x+w]
+                if not patch.size:
+                    return False
+                roi = np.s_[max(0,y-10):y+h+10, max(0,x-10):x+w+10]
+                wet = green[roi]
+                if wet.mean() > .35:
+                    # 日照投影也通过海鱼暗度判断，须有独立青蓝鱼身才能保留。
+                    bs, bv = np.median(hsv[roi][:, :, 1:][wet], axis=0)
+                    return cv2.countNonZero(sunlit_body(patch, bv, bs)) >= max(35, w*h*.15)
+                blue = cv2.inRange(patch,(103,193,20),(119,255,162))
+                return (cv2.countNonZero(blue) >= max(43, w*h*.18)
+                        or (c.label != "shoal" and c.confidence >= .66 and c.area_ratio >= .0005))
+            candidates = [c for c in candidates if separate(c)]
+            for fish in _river_bodies(hsv, water_mask, offset):
+                if any(c.is_gold and math.dist(fish.center, c.center) < 22 for c in candidates):
+                    continue
+                candidates = [c for c in candidates if math.dist(fish.center, c.center) >= 22]
+                candidates.append(fish)
         return candidates, water_mask
 
-    def detect(self, frame: Frame, *, max_y_ratio: float = 1., patrol_sides: bool = False) -> RecognitionResult:
+    def detect(self, frame: Frame, *, max_y_ratio: float = 1., patrol_sides: bool = False,
+               river: bool = False, farm: bool = False, walking: bool = False) -> RecognitionResult:
         # 统一归一化到标准工作宽度 960px 运行视觉分割，保证 1080p / 2.5K / 4K 核尺度完全一致且提速 4~6 倍
         work_frame = frame
         inv_scale_x = 1.0
         inv_scale_y = 1.0
-        if frame.width > 1100 and self._onnx is None:
-            work_w = 960
+        if walking:
+            farm = True
+        if frame.width > (640 if walking else 1100) and (self._onnx is None or river or farm):
+            work_w = 640 if walking else 960
             work_h = max(64, int(round(frame.height * (work_w / float(frame.width)))))
-            resized = cv2.resize(frame.image, (work_w, work_h), interpolation=cv2.INTER_AREA)
+            resized = cv2.resize(frame.image, (work_w, work_h),
+                                 interpolation=cv2.INTER_LINEAR if walking else cv2.INTER_AREA)
             work_frame = Frame(image=resized, timestamp=frame.timestamp, frame_id=frame.frame_id, source=frame.source)
             inv_scale_x = frame.width / float(work_w)
             inv_scale_y = frame.height / float(work_h)
 
-        crop, offset = crop_normalized(work_frame, self.config.roi)
+        # 走线时鱼在侧面，沿路游到人物左右时会越过普通抛竿搜索区的下沿。
+        roi = [.02, .13, .96, .68] if walking else self.config.roi
+        crop, offset = crop_normalized(work_frame, roi)
         if crop.size == 0:
             return RecognitionResult(hit=False, algorithm="FishShadowDetector")
 
         water_mask: np.ndarray | None = None
-        if self._onnx is not None:
+        if self._onnx is not None and not river and not farm:
             candidates = self._detect_with_onnx(crop, offset)
             algo = "FishShadow(ONNX)"
         else:
-            candidates, water_mask = self._detect_with_cv(crop, offset, (work_frame.width, work_frame.height))
+            size = work_frame.width, work_frame.height
+            hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+            pond = segment_river(hsv, size, offset, self.config, walking=walking) if farm else None
+            blue = []
+            if pond is not None:
+                pool = PondView(work_frame.image)
+
+                def reachable(c, mask):
+                    x, y = c.center[0]/work_frame.width, c.center[1]/work_frame.height
+                    if walking:
+                        # 观察阶段只验证鱼身和当地水面，转镜后仍须按真实岸线复核射程。
+                        return (y <= max_y_ratio and .04 < x < .96
+                                and _farm_fish(work_frame.image, c) and pool.clear(c.center, walking=True))
+                    if not (.22 < x < .79 and y <= max_y_ratio):
+                        return False
+                    if y > .51:
+                        # 低位鱼须在人物两侧，且鱼身下方仍有连续水面。
+                        if abs(x-.5) < .105:
+                            return False
+                        left, top = c.box.x-offset.x, c.box.y2-offset.y
+                        below = mask[top:top+13, left:left+c.box.w]
+                        if below.shape[0] < 10 or cv2.countNonZero(below) < .82*below.size:
+                            return False
+                    return _farm_fish(work_frame.image, c) and pool.clear(c.center)
+
+                focus = (work_frame.width*.5-offset.x, work_frame.height*.36-offset.y)
+                for c in _river_bodies(hsv, pond[0], offset, focus=focus, walking=walking):
+                    if reachable(c, pond[0]):
+                        blue.append(c)
+                        if len(blue) == _DENSE_FARM_TARGETS:
+                            break
+            # 已有足够多可抛的独立鱼身时，无需再把同一批鱼聚成群。
+            # 如有金边线索则仍走原始分类，保留既有的用户筛选设置。
+            dense = len(blue) >= 8 and self.config.filter_mode != FishTargetFilter.GOLD_ONLY
+            if dense and self.config.filter_mode != FishTargetFilter.ALL:
+                near_water = cv2.dilate(pond[0], np.ones((9, 9), np.uint8))
+                dense = not cv2.countNonZero(build_hsv_mask(crop, [self.config.gold_hsv]) & near_water)
+            if dense:
+                candidates, water_mask = blue, pond[0]
+            else:
+                candidates, water_mask = self._detect_with_cv(crop, hsv, offset, size, river, pond=pond, walking=walking)
             if water_mask is not None:
-                obs_cached = self._coast_geometry(water_mask, offset, work_frame)
-                self._last_frame = frame
-                self._last_coast = obs_cached
-                candidates = [c for c in candidates if not _attached_to_scenery(work_frame.image, c)]
-            algo = "FishShadow(AntiGlareCV)"
+                # 巡线的小图和池水掩码都不适用于沿海寻路，不能覆盖海岸缓存。
+                if not farm and not river:
+                    obs_cached = self._coast_geometry(water_mask, offset, work_frame)
+                    self._last_frame = frame
+                    self._last_coast = obs_cached
+                    self._last_coast_has_cyan = bool(cv2.countNonZero(
+                        cv2.inRange(hsv, (88, 130, 105), (90, 255, 255))))
+                candidates = [c for c in candidates if not _attached_to_scenery(
+                    work_frame.image, c, coastal=not (farm or river))]
+                if pond is not None and not dense:
+                    candidates = [c for c in candidates if reachable(c, water_mask)]
+                    # 同一位置若能分离出完整鱼身，优先瞄鱼身，避免水纹和池底投影
+                    # 拉偏暗斑框的中心。真正的鱼群仍保留整群，避免改锁其中一小块。
+                    for c in blue:
+                        x, y = c.center
+                        match = next((b for b in candidates if b.box.x-9 <= x <= b.box.x2+9
+                                      and b.box.y-9 <= y <= b.box.y2+9), None)
+                        if match and (match.is_gold or match.label == "river_blue"
+                                      or c.box.area < match.box.area*.50):
+                            continue
+                        if match:
+                            candidates.remove(match)
+                        candidates.append(c)
+                    if not walking and self.config.filter_mode != FishTargetFilter.GOLD_ONLY:
+                        for fish in _night_pool_targets(hsv, offset, size, pool, max_y_ratio, pond[0]):
+                            radius = 55 if fish.label == "shoal" else 22
+                            near = [c for c in candidates if math.dist(fish.center, c.center) < radius]
+                            if any(c.is_gold or c.label == "shoal" for c in near):
+                                continue
+                            if near and fish.label != "shoal":
+                                continue
+                            candidates = [c for c in candidates if c not in near or c.box.area > 1050]
+                            candidates.append(fish)
+            algo = "FishShadow(River)" if river else "FishShadow(AntiGlareCV)"
 
         def _scale_rect(r: PixelRect) -> PixelRect:
             if inv_scale_x == 1.0 and inv_scale_y == 1.0:
@@ -1159,7 +1693,7 @@ class FishShadowDetector:
 
         filtered = [c for c in filtered if c.center[1] <= frame.height*max_y_ratio]
         # 只在巡岸常规扫描无结果时复核侧下方，不扩大中央脚边的搜索区。
-        if (patrol_sides and not filtered and self.config.filter_mode != FishTargetFilter.GOLD_ONLY
+        if (patrol_sides and not farm and not river and not filtered and self.config.filter_mode != FishTargetFilter.GOLD_ONLY
                 and water_mask is not None and cv2.countNonZero(water_mask) > .05*water_mask.size):
             side = side_shadow(work_frame.image, water_mask, obs_cached.roi_offset)
             if side is not None:

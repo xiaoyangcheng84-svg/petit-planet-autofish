@@ -36,7 +36,8 @@ def dusk_scene(fish=True, *, x=213, y=310, mirror=False):
 class TestDuskPatrol(unittest.TestCase):
     def setUp(self):
         ctx = self.ctx = MagicMock()
-        ctx.config = load_config()
+        # 通用版默认进入淡水渔场，这组用例专门复现黄昏的沿海巡钓。
+        ctx.config = load_config(extra_overrides={"mode": "patrol"})
         ctx.config.settle.auto_eat_food = False
         ctx.is_live = True
         ctx.skip_fish_until = 0.
@@ -259,6 +260,8 @@ class TestDuskPatrol(unittest.TestCase):
         self.assertEqual((r1[0], r1[3]), ("STEP_LAND", "s"))
         self.assertEqual((r2[0], r2[3]), ("STEP_LAND", "s"))
         self.assertEqual((r3[0], r3[2], r3[3]), ("COAST_SLIDE", True, None))
+        for now in (7., 12., 17.):
+            self.assertEqual(self.nav.coast_controls(close_real, now)[0], "COAST_SLIDE")
 
     def test_360_sweep_requires_real_coastline_and_recover_avoids_direction_ping_pong(self):
         # 1) 360° 巡扫遇到未拟合岸线的纯水面兜底值 (coast_fitted=False, y=0.68, slope=0) 不可误判成功，须继续扫到真实岸线

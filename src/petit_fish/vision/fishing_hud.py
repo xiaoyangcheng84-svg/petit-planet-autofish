@@ -57,6 +57,27 @@ def _rod_scaled(scale: float) -> np.ndarray:
     return cv2.resize(_template("hud_rod"), None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
 
 
+_ARC = np.linspace(-np.pi, 0., 25)
+_ARC_Y, _ARC_X = np.mgrid[75:80, 55:60].reshape(2, -1, 1)
+_REEL_ARCS = tuple(
+    (_ARC_Y + np.rint(np.sin(_ARC)*radius).astype(int),
+     _ARC_X + np.rint(np.cos(_ARC)*radius).astype(int))
+    for radius in (18, 25, 28)
+)
+
+
+def _cropped_action(mask: np.ndarray) -> Hud:
+    """右下边缘被裁切时，按同一圆心的亮轮盘、暗槽和外弧复核卷轮。"""
+    if cv2.countNonZero(mask[54:, 33:81]) >= 950:
+        inner, gap, rim = (np.count_nonzero(mask[y, x], axis=1) for y, x in _REEL_ARCS)
+        if np.any((inner >= 20) & (gap <= 9) & (rim >= 13)):
+            return Hud.REEL
+    # 卷轮消失后只剩杆身上半部。限制位置和匹配分，避免将菜单图标误认成鱼竿。
+    rod = _rod_scaled(1.1)[:40]
+    score = cv2.matchTemplate(mask[45:, 24:36+rod.shape[1]], rod, cv2.TM_CCOEFF_NORMED)
+    return Hud.CAST if score.max() >= .75 else Hud.UNKNOWN
+
+
 def _resized_rod(frame: Frame) -> Hud:
     """界面缩放后按图标自身宽度估计到右边界的距离，区分持竿和已抛竿。"""
     corner = _light(_corner(frame, -223, 674, 223, 126))
@@ -72,7 +93,7 @@ def _resized_rod(frame: Frame) -> Hud:
                 return Hud.CAST
             if 100 <= right <= 152:
                 return Hud.READY
-    return Hud.UNKNOWN
+    return _cropped_action(corner[-94:, -97:])
 
 
 _ANGLES = np.arange(24) * (np.pi / 12)
@@ -307,8 +328,23 @@ def low_stamina_hud(frame: Frame) -> bool:
     return stamina_warning(frame) is True
 
 
+_CAST_FLOAT_SCALES = (1.0, .85, .95, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8)
+
+
+@lru_cache(maxsize=16)
+def _cast_float_at(scale: float) -> np.ndarray:
+    base = _template("cast_float")
+    if abs(scale - 1.0) < 1e-6:
+        return base
+    return cv2.resize(base, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+
 def cast_marker(frame: Frame) -> tuple[int, int] | None:
-    """以浮漂为锚点。扩大横向与近岸纵向搜索窗，兼容角色偏角时的初始落点。"""
+    """以浮漂为锚点。扩大横向与近岸纵向搜索窗，兼容角色偏角时的初始落点。
+
+    长按抛竿时镜头会拉近，浮漂图标和落点圈随之放大（实测 1.4~1.6 倍），
+    先找亮色浮漂轮廓，再只在轮廓附近验证对应比例的模板，避免拿草地上的暗纹作浮漂。
+    """
     s = frame.height / 800
     x0 = max(0, frame.width // 2 - round(490*s))
     y0 = round(45*s)
@@ -318,8 +354,28 @@ def cast_marker(frame: Frame) -> tuple[int, int] | None:
         return None
     size = (max(32, round(region.shape[1]/s)), max(38, round(region.shape[0]/s)))
     gray = cv2.cvtColor(cv2.resize(region, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-    corr = cv2.matchTemplate(gray, _template("cast_float"), cv2.TM_CCOEFF_NORMED)
-    _, score, _, (x, y) = cv2.minMaxLoc(corr)
-    if score < 0.58:
-        return None
-    return x0 + round((x+15)*s), y0 + round((y+19)*s)
+    best, pos = .57, None
+    for threshold in (182, 157):
+        bright = cv2.inRange(gray, threshold, 255)
+        bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((3,3),np.uint8))
+        for x,y,w,h,area in cv2.connectedComponentsWithStats(bright)[2][1:].tolist():
+            if not (14 <= w <= 42 and 20 <= h <= 58 and .5*h <= w <= .94*h
+                    and .10*w*h <= area <= .80*w*h):
+                continue
+            x1,y1 = max(0,x-18),max(0,y-18)
+            roi = gray[y1:y+h+18,x1:x+w+18]
+            for sc in _CAST_FLOAT_SCALES:
+                if abs(h-28*sc) > 7:
+                    continue
+                tpl = _cast_float_at(sc)
+                th,tw = tpl.shape
+                if th > roi.shape[0] or tw > roi.shape[1]:
+                    continue
+                corr = cv2.matchTemplate(roi,tpl,cv2.TM_CCOEFF_NORMED)
+                _,score,_,(u,v) = cv2.minMaxLoc(corr)
+                if score > best:
+                    best = score
+                    pos = x0+round((x1+u+tw/2)*s), y0+round((y1+v+th/2)*s)
+        if pos is not None:
+            break
+    return pos

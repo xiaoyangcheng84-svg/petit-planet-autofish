@@ -23,6 +23,7 @@ STATES = {
     "REELING": "收线中", "CASTING": "瞄准抛竿", "SEEK_SEA": "转动视角找海", "FACE_SEA": "转向海面",
     "BLOCKED_RETURN": "受阻折返", "PIER_RETURN": "遇桥折返", "RETURN_SEA": "正在靠岸",
     "COAST_SLIDE": "贴岸慢行", "CHECK_SEA": "检查海面", "RECOVER_SEA": "绕开障碍物",
+    "SAND_RETURN": "移回湿沙", "SAND_FOLLOW": "沿湿沙巡钓",
     "WAIT_SEA": "请将镜头对准海面", "STEP_SEA": "靠近岸边", "STEP_LAND": "后退调整",
     "COAST_RUN": "沿岸巡逻", "FishReward": "确认渔获", "CaughtPopup": "确认渔获",
 }

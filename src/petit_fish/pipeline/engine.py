@@ -229,9 +229,15 @@ class PipelineEngine:
                     if last_frame is not None:
                         self.context.archiver.archive_hit(matched_name, last_frame.image)
 
+                    active_spec = self.spec
                     ok = self._run_action(node, matched_reco)
                     if self.is_stopped:
                         break
+                    if self.spec is not active_spec:
+                        # 动作切换了巡钓模式。不能将旧管线的下一节点带进新管线。
+                        self._hit_counts.clear()
+                        candidates = [self.spec.entry]
+                        continue
                     if self.context.is_live and serial != self._pause_serial:
                         self.context.patrol_lock = None
                         candidates = [self.spec.entry]

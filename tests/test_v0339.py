@@ -1,4 +1,4 @@
-"""回归测试：回退游动鱼提前量与禁止旧坐标盲抛；增强夜间鱼影检测与相连鱼体轮廓补全。"""
+"""回归测试：游动鱼提前量、实时锁定和夜间鱼影检测。"""
 from __future__ import annotations
 
 import sys
@@ -22,8 +22,9 @@ from petit_fish.vision.roi import imread_unicode
 
 
 class TestV0339(unittest.TestCase):
-    def test_cast_reverted_no_lead_and_allows_brief_shadow_loss(self) -> None:
+    def test_cast_leads_and_rejects_shadow_loss(self) -> None:
         cfg = load_config(root=ROOT)
+        cfg.mode = type(cfg.mode).PATROL
         cfg.cast.use_power_bar = False
         cfg.cast.min_hold_ms = 240
         cfg.cast.max_hold_ms = 520
@@ -56,16 +57,16 @@ class TestV0339(unittest.TestCase):
         ctx.wait_interruptible.side_effect = wait
         ctx.grab_frame.return_value = cast_f
 
-        # 鱼刚在 0.20s 内短暂丢失时，实线圈仍居中覆盖目标应允许确认抛竿（回退禁止旧坐标盲抛）
+        # 丢失目标后即使浮漂居中也不能确认抛竿。
         with patch("petit_fish.fishing.live.cast_marker", return_value=(640, 252)), \
                 patch("petit_fish.fishing.live.solid_ring", return_value=True), \
-                patch("petit_fish.fishing.live.follow_shadow", side_effect=[target, target, None, None, None, None, None, None]), \
+                patch("petit_fish.fishing.live.follow_shadow", side_effect=[target, target]+[None]*12), \
                 patch("petit_fish.fishing.live.time") as tm:
             tm.perf_counter.side_effect = lambda: clock[0]
-            self.assertTrue(live_cast(ctx, target))
-        self.assertEqual(ctx.stats.casts, 1)
+            self.assertFalse(live_cast(ctx, target))
+        self.assertEqual(ctx.stats.casts, 0)
 
-        # 向右持续游动的鱼不再叠加额外提前量：当鱼影在 x=664 与浮漂 x=664 重合时不应再发 dx>0 拖动
+        # 鱼影与浮漂重合后仍应向游动方向预瞄。
         clock[0] = 0.0
         ctx.input = MockInputController()
         ctx.target_fish = FishShadowCandidate(PixelRect(620, 240, 40, 40), 0.9, False, 0.002, "fish_shadow")
@@ -77,8 +78,7 @@ class TestV0339(unittest.TestCase):
             tm.perf_counter.side_effect = lambda: clock[0]
             live_cast(ctx, target)
         moves = [e[2]["dx"] for e in ctx.input.events if e[1] == "move_relative"]
-        self.assertTrue(moves and moves[-1] == 0 or not any(dx > 0 for dx in moves[3:]),
-                        msg=f"回退提前量后鱼影与浮漂重合 (664) 不应继续向右过拖，got {moves}")
+        self.assertTrue(any(dx > 0 for dx in moves))
 
     def test_expand_night_box_recovers_full_chromatic_silhouette(self) -> None:
         # 构造夜海 HSV(98,255,120) 与色度偏蓝、亮度接近海面的完整鱼体 (H=103,S=218,V=120) + 中心暗核

@@ -6,7 +6,92 @@ from petit_fish.core.types import PixelRect
 
 
 def brown_water(hsv: np.ndarray) -> np.ndarray:
-    return cv2.inRange(hsv, (4, 38, 47), (20, 132, 150)) > 0
+    # 暗红近海的色相会跨过 0。只接纳偏暗且饱和度较低的相邻颜色。
+    return ((cv2.inRange(hsv, (4, 38, 47), (20, 132, 150))
+             | cv2.inRange(hsv, (0, 26, 41), (4, 105, 110))
+             | cv2.inRange(hsv, (175, 26, 41), (179, 105, 110))) > 0)
+
+
+def _olive_body(hsv):
+    # 朝向夕阳时鱼身变成偏棕的暗灰色，背光时仍是低饱和青黑色。
+    return (cv2.inRange(hsv, (62, 20, 14), (129, 141, 66))
+            | cv2.inRange(hsv, (0, 9, 14), (21, 112, 65))
+            | cv2.inRange(hsv, (153, 9, 14), (179, 112, 65)))
+
+
+def _olive_water(hsv):
+    return cv2.inRange(hsv, (20, 84, 25), (46, 183, 103))
+
+
+def olive_surface(hsv):
+    """在亮草岸下识别连片暗橄榄色池水。岸影可随水面延伸，黄草和红土不作种子。"""
+    seed = cv2.inRange(hsv, (25, 94, 28), (43, 179, 95))
+    if cv2.countNonZero(seed) < max(65, .016*seed.size):
+        return np.zeros_like(seed)
+    if min(seed.shape) >= 140:
+        # 面向大海时，下方的黄绿浅滩也可能符合颜色。上方须有同一水道延伸过来。
+        top = seed[:len(seed)//2]
+        if cv2.countNonZero(top) < .03*top.size:
+            return np.zeros_like(seed)
+    water = _olive_water(hsv)
+    seed = cv2.morphologyEx(seed, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    # 仅填补水中被鱼身截断的部分。不要沿着同色调的墙体、岸边扩张。
+    near = cv2.dilate(water, np.ones((21, 21), np.uint8))
+    wet = water | (_olive_body(hsv) & near)
+    wet = cv2.morphologyEx(wet, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    wet = cv2.morphologyEx(wet, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(wet)
+    support = np.bincount(labels[seed > 0], minlength=len(stats))
+    valid = ((support >= max(45, .004*seed.size))
+             & (support > .17*stats[:, 4]) & (stats[:, 2] >= 12) & (stats[:, 3] >= 10))
+    valid[0] = False
+    if min(seed.shape) >= 140:
+        valid &= stats[:, 1] < .46*len(seed)
+    return valid[labels].astype(np.uint8)*255
+
+
+def sunset_bodies(hsv, *, pond, walking=False, tracking=False):
+    """以鱼身外圈的水色复核轮廓。海水和鱼身可能等亮，河鱼则应明显暗于池底。"""
+    water = _olive_water(hsv) if pond else brown_water(hsv).astype(np.uint8)
+    if cv2.countNonZero(water) < .035*water.size:
+        return
+    core = _olive_body(hsv) if pond else cv2.inRange(hsv, (83, 38, 18), (118, 155, 106))
+    body = cv2.morphologyEx(core, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    span = 7 if tracking else 5
+    body = cv2.morphologyEx(body, cv2.MORPH_CLOSE, np.ones((span, span), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(body)
+    pad = 6 if walking else 8
+    for k, (x, y, w, h, area) in enumerate(stats[1:].tolist(), 1):
+        if not ((34 if walking else 60) <= area <= (7600 if tracking else 4300)
+                and min(w, h) >= (4 if walking else 6)
+                and (10 if walking else 14) <= max(w, h) <= (140 if tracking else 106)
+                and max(w, h) <= 4.5*min(w, h) and .21*w*h <= area < .88*w*h):
+            continue
+        if min(x, y, body.shape[0]-y-h, body.shape[1]-x-w) < pad:
+            continue
+        roi = np.s_[y-pad:y+h+pad, x-pad:x+w+pad]
+        rim = water[roi] > 0
+        rim[pad:-pad,pad:-pad] = False
+        if rim.sum() < (.53 if tracking else .74)*(rim.size-w*h):
+            continue
+        if not tracking and min(rim[:pad].mean(), rim[-pad:].mean(),
+                                rim[:, :pad].mean(), rim[:, -pad:].mean()) < .48:
+            continue
+        patch = hsv[roi]
+        # 闭运算补上的亮圈和浮漂不参与测光。
+        pixels = patch[(labels[roi] == k) & (core[roi] > 0)]
+        if len(pixels) < .52*area:
+            continue
+        bh, bs, bv = np.median(patch[rim], axis=0)
+        ch, cs, cv = np.median(pixels, axis=0)
+        if pixels[:, 2].std() > (21 if tracking else 13) or patch[rim, 2].std() > 17:
+            continue
+        if pond:
+            if bs-cs < 27 or bv-cv < max(9, .18*bv) or abs(ch-bh) < 8:
+                continue
+        elif not (bh <= 18 or bh >= 175) or cv > bv+10 or cv < bv-48:
+            continue
+        yield PixelRect(x, y, w, h)
 
 
 def cool_water(hsv: np.ndarray) -> np.ndarray:
@@ -30,6 +115,15 @@ def side_shadow(image: np.ndarray, water: np.ndarray, offset: PixelRect) -> Pixe
     for x0, x1 in ((0, round(.43*fw)), (round(.57*fw), fw)):
         tile = image[y0:y1, x0:x1]
         hsv = cv2.cvtColor(tile, cv2.COLOR_BGR2HSV)
+        for b in sunset_bodies(hsv, pond=False):
+            if not .52*fh <= y0+b.center[1] <= .71*fh:
+                continue
+            # 侧下方只有紧贴已确认海面的鱼影可以触发转向。
+            x, y = x0+b.x-offset.x, y0+b.y-offset.y
+            if x < 0 or x+b.w > water.shape[1] or y < 15 or y > water.shape[0]+5:
+                continue
+            if (water[y-15:y, x:x+b.w] > 0).mean() >= .75:
+                return PixelRect(x0+b.x, y0+b.y, b.w, b.h)
         v = hsv[:, :, 2]
         # 颜色测量用更大的邻域，避免近鱼本身压低背景值。
         bg = cv2.blur(v, (77, 71))

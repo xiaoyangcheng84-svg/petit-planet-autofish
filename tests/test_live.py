@@ -37,7 +37,7 @@ def ready():
 
 class TestLive(unittest.TestCase):
     def setUp(self):
-        self.cfg = load_config()
+        self.cfg = load_config(extra_overrides={"mode":"patrol"})
         self.ctx = MagicMock()
         self.ctx.config = self.cfg
         self.ctx.input = MockInputController()
@@ -372,6 +372,20 @@ class TestLive(unittest.TestCase):
         ctrl.reset()
         self.assertEqual(ctrl.step_live(red, 2.).command, ReelCommand.RELEASE)
 
+    def test_sea_red_changes_pace_and_releases_on_missing_line(self):
+        ctrl = TensionReelController(self.cfg.tension)
+        red = TensionSample(1., 1., 1., 0., TensionZone.DANGER, 100)
+        yellow = TensionSample(.39, .39, .39, 0., TensionZone.WARNING, 0)
+        lost = TensionSample(.5, .5, .5, 0., TensionZone.WARNING, 0)
+        self.assertEqual(ctrl.step_live(red, 0., sea=True).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(red, .10, sea=True).tap_ms, 65)
+        ctrl.tap_released(.165)
+        self.assertEqual(ctrl.step_live(red, .18, sea=True).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(lost, .22, sea=True).command, ReelCommand.RELEASE)
+        self.assertEqual(ctrl.step_live(red, 1.75, sea=True).tap_ms, 45)
+        self.assertEqual(ctrl.step_live(red, 1.88, sea=True).tap_ms, 45)
+        self.assertEqual(ctrl.step_live(yellow, 1.96, sea=True).command, ReelCommand.HOLD)
+
     def test_red_slow_frames_and_interrupt(self):
         self.ctx.last_frame = ready()
         img = water()
@@ -445,7 +459,7 @@ class TestLive(unittest.TestCase):
         self.assertIn("d", downs)
         self.assertNotIn("w", downs)
 
-    def test_zero_stamina_on_sand_and_one_retry(self):
+    def test_zero_stamina_on_sand_waits_for_meter_without_retry(self):
         from petit_fish.fishing.food import eat_food
         low = ready()
         low.image[590:720,990:1155] = (85,127,180)
@@ -456,7 +470,7 @@ class TestLive(unittest.TestCase):
         self.ctx.grab_frame.return_value = low
         self.assertTrue(eat_food(self.ctx))
         self.assertFalse(eat_food(self.ctx))
-        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], ["z","z"])
+        self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], ["z"])
         self.assertEqual(self.ctx.stats.stamina_refills, 0)
 
     def test_stamina_message_after_cast_releases_mouse_first(self):

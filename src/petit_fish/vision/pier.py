@@ -278,6 +278,27 @@ def _dock_visible(
     best = None
     edges_all = cv2.Canny(gray, 20, 55)
 
+    def platform_ahead(x, y, w, z):
+        # 横向坐标已经按行进方向统一为向右。远处平台常只露出画面中央的一截横梁，
+        # 原来的宽松中心范围会让同一座桥在左右两个方向都触发折返。
+        center = x+w*.5
+        if y >= 48 or y+z > 85 or abs(center-240) > 60:
+            return bool(center >= 210 or x+w >= 285)
+        # 斜看急弯时，远处桥头会投影到另一侧。用两侧水带落差判断岸线延伸方向。
+        band = sea_shadow[113:194]
+        bend = band[:, 100:197].mean() - band[:, 283:380].mean()
+        if abs(bend) >= .60:
+            return bool(bend > 0)
+        # 在顶部图标下方检查横梁向哪侧延伸。木色太少且方向不明时等轮廓移出中央。
+        top = max(34, y-15)
+        beam = wood_b[top:max(top+12, y+z+12)]
+        extent = beam[:, 283:380].mean() - beam[:, 100:197].mean()
+        if abs(extent) >= .08:
+            return bool(extent > 0)
+        if abs(bend) >= .25 and abs(extent) >= .03 and bend*extent > 0:
+            return bool(bend > 0)
+        return bool(center > 270)
+
     def platform(branch, mask, x, y, w, z):
         # 两种平台判据都可能命中海上通知。两条路径共用遮挡和结构检查。
         if (x < 24 or x+w > 456) and 52 <= y <= 105 and z <= 34:
@@ -301,7 +322,7 @@ def _dock_visible(
         if not shape:
             return None
         box = (int(x if right else 480-x-w), int(y), int(w), int(z))
-        return DockEvidence(branch, box, shape, edge, dist, bool(x+w*.5 >= 210 or x+w >= 285))
+        return DockEvidence(branch, box, shape, edge, dist, platform_ahead(x, y, w, z))
 
     # 1) 木平台边缘紧邻下方海水，或高架桥柱平台下方 38px 处为阴影水带
     upper = cv2.blur(wood_u8.astype(np.float32), (9, 14))

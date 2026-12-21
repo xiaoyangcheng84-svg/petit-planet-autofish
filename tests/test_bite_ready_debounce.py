@@ -17,6 +17,7 @@ from petit_fish.fishing.live import cast as live_cast
 from petit_fish.navigation.coastline import CoastlineVisualNavigator
 from petit_fish.platform.input_ctrl import MockInputController
 from petit_fish.vision.fish_shadow import CoastlineObservation
+from petit_fish.vision.pier import PierView
 from petit_fish.vision.fishing_hud import Hud, cast_bite_button
 from petit_fish.vision.roi import imread_unicode
 
@@ -147,6 +148,7 @@ class TestBiteReadyDebounce(unittest.TestCase):
         self.assertEqual(self.ctx.skip_fish_until, 0.0)
 
     def test_patrol_defers_far_edge_fish_until_closer_to_center(self):
+        self.ctx.config.mode = FishingMode.PATROL
         self.ctx.wait_interruptible.return_value = True
         self.ctx.skip_fish_until = 0.0
         far_edge = FishShadowCandidate(PixelRect(240, 140, 40, 20), 0.9, False, 0.002, "fish_shadow")
@@ -162,13 +164,13 @@ class TestBiteReadyDebounce(unittest.TestCase):
         ]
         with patch("petit_fish.navigation.coastline.classify_hud", return_value=Hud.READY), \
                 patch("petit_fish.navigation.coastline.low_stamina_hud", return_value=False), \
-                patch("petit_fish.navigation.coastline.inspect_pier", return_value=MagicMock(visible=False, dock=False, on_deck=False, rail_exit=None)):
+                patch("petit_fish.navigation.coastline.inspect_pier", return_value=PierView(0., 0., 0., 0., False, .45)):
             self.assertTrue(nav.patrol_step_until_fish(max_duration_sec=3.0, min_walk_sec=0.0))
         self.assertEqual(self.ctx.target_fish, closer)
         self.assertEqual(nav._slope, 0.0)
 
-    def test_bite_wait_timeout_is_10_5s(self):
-        self.assertEqual(self.cfg.bite.max_wait_sec, 10.5)
+    def test_bite_wait_timeout_is_12s(self):
+        self.assertEqual(self.cfg.bite.max_wait_sec, 12.)
 
     def test_pier_sparse_or_steep_water_never_backs_up_or_resets_inland_rounds(self):
         nav = CoastlineVisualNavigator(self.ctx)

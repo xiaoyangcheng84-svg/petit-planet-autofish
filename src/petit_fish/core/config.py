@@ -76,7 +76,6 @@ class HotkeyConfig(BaseModel):
     toggle_run: str = "F9"
     emergency_stop: str = "F10"
     capture_snapshot: str = "F8"
-    toggle_overlay: str = "F7"
 
 
 class FishShadowConfig(BaseModel):
@@ -132,7 +131,7 @@ class BiteConfig(BaseModel):
     bobber_drop_px: float = 10.0
     fused_threshold: float = 0.62
     confirm_frames: int = Field(default=2, ge=1, le=6)
-    max_wait_sec: float = 10.5
+    max_wait_sec: float = 12.0
     recast_on_timeout: bool = True
     hook_hold_ms: int = 160
 
@@ -160,6 +159,8 @@ class TensionConfig(BaseModel):
     forced_relief_ms: int = 110
     red_tap_ms: int = Field(default=45, ge=20, le=120)
     red_gap_ms: int = Field(default=75, ge=60, le=500)
+    sea_red_tap_ms: int = Field(default=65, ge=20, le=90)
+    sea_red_gap_ms: int = Field(default=35, ge=30, le=500)
     poll_interval_ms: int = 20
     max_reel_sec: float = 45.0
     finish_quiet_sec: float = 3.2
@@ -173,7 +174,7 @@ class SettleConfig(BaseModel):
         default_factory=lambda: ["获得", "图鉴", "新发现", "确认", "收下", "点击继续", "Caught", "New"]
     )
     popup_template: str = ""
-    enable_ocr: bool = False
+    enable_ocr: bool = True
     post_catch_clicks: int = 2
     post_catch_delay_ms: int = 650
     stamina_roi: list[float] = Field(default_factory=lambda: [0.03, 0.04, 0.18, 0.07])
@@ -219,6 +220,7 @@ class NavigationConfig(BaseModel):
     jump_key: str = "space"
     interact_key: str = "f"
     use_sprint: bool = True
+    sand_guide: bool = True
     control_interval_ms: int = Field(default=45, ge=15, le=250)
     waypoint_timeout_sec: float = Field(default=35.0, ge=5.0, le=300.0)
     stuck_window_sec: float = Field(default=1.6, ge=0.4, le=10.0)

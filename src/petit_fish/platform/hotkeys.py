@@ -45,6 +45,8 @@ class GlobalHotkeyManager:
         self._bindings: dict[int, tuple[str, int, int, Callable[[], None]]] = {}
         self._next_id = 100
         self._stop_event = threading.Event()
+        self._ready = threading.Event()
+        self._registered: set[int] = set()
         self._thread: threading.Thread | None = None
 
     def register(self, key_expr: str, callback: Callable[[], None]) -> int:
@@ -54,12 +56,18 @@ class GlobalHotkeyManager:
         self._bindings[hk_id] = (key_expr, mods, vk, callback)
         return hk_id
 
-    def start(self) -> None:
+    def start(self) -> set[int]:
         if self._thread is not None and self._thread.is_alive():
-            return
+            return self._registered.copy()
         self._stop_event.clear()
+        self._ready.clear()
+        self._registered.clear()
         self._thread = threading.Thread(target=self._loop, name="GlobalHotkeyThread", daemon=True)
         self._thread.start()
+        if not self._ready.wait(timeout=2.):
+            self.stop()
+            return set()
+        return self._registered.copy()
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -69,16 +77,15 @@ class GlobalHotkeyManager:
 
     def _loop(self) -> None:
         user32 = ctypes.windll.user32
-        registered: list[int] = []
-        for hk_id, (expr, mods, vk, _) in self._bindings.items():
-            if user32.RegisterHotKey(None, hk_id, mods, vk):
-                registered.append(hk_id)
-                logger.info("全局热键已注册: %s", expr)
-            else:
-                logger.warning("全局热键注册失败（可能被占用）: %s", expr)
-
         msg = wintypes.MSG()
         try:
+            for hk_id, (expr, mods, vk, _) in self._bindings.items():
+                if user32.RegisterHotKey(None, hk_id, mods, vk):
+                    self._registered.add(hk_id)
+                    logger.info("全局热键已注册: %s", expr)
+                else:
+                    logger.warning("全局热键注册失败（可能被占用）: %s", expr)
+            self._ready.set()
             while not self._stop_event.is_set():
                 # PM_REMOVE = 0x0001
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0x0001):
@@ -92,5 +99,6 @@ class GlobalHotkeyManager:
                                 logger.exception("热键 %s 回调异常: %s", item[0], exc)
                 self._stop_event.wait(0.03)
         finally:
-            for hk_id in registered:
+            for hk_id in self._registered:
                 user32.UnregisterHotKey(None, hk_id)
+            self._ready.set()

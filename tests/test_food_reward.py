@@ -12,7 +12,9 @@ from petit_fish.core.config import load_config
 from petit_fish.core.types import Frame, RecognitionResult
 from petit_fish.fishing.actions import LowStaminaRecognizer
 from petit_fish.fishing.daily_reward import DailyReward, reward_footer
-from petit_fish.fishing.food import eat_food, food_drawer_open, stamina_message, tool_notice
+from petit_fish.fishing.food import (
+    cancel_extra_food, can_eat, eat_food, food_cancel_point, food_drawer_open, stamina_message, tool_notice,
+)
 from petit_fish.fishing.new_fish_dialog import NewFishDialog, dialogue_box_candidate
 from petit_fish.platform.input_ctrl import MockInputController
 from petit_fish.vision.fishing_hud import Hud, empty_meter, stamina_warning
@@ -41,6 +43,18 @@ def popup():
     return Frame(img)
 
 
+def food_question():
+    img = np.full((800, 1280, 3), (170, 110, 40), np.uint8)
+    img[588:777, 330:950] = (208, 228, 233)
+    folder = Path(__file__).resolve().parents[1] / "assets/templates"
+    with np.load(folder / "food_confirmation.npz") as labels:
+        for name, x, y in (("again", 883, 444), ("cancel", 883, 501)):
+            tpl = labels[name]
+            h, w = tpl.shape
+            img[y:y+h, x:x+w] = tpl[:, :, None]
+    return Frame(img)
+
+
 class TestFoodReward(unittest.TestCase):
     def setUp(self):
         ctx = self.ctx = MagicMock()
@@ -49,7 +63,8 @@ class TestFoodReward(unittest.TestCase):
         ctx.is_live = True
         ctx.engine.is_paused = False
         ctx.is_stopped.return_value = False
-        ctx.last_eat_time = ctx.eat_backoff_until = 0.
+        ctx.last_eat_time = ctx.eat_backoff_until = ctx.food_cancel_until = 0.
+        ctx.wait_interruptible.return_value = True
         ctx.ocr.recognize.side_effect = [ocr_result("点击任意处领取奖励"), ocr_result("种星月卡每日福利")]
 
     def test_offset_zero_with_hidden_rod_and_banner(self):
@@ -62,6 +77,36 @@ class TestFoodReward(unittest.TestCase):
         self.assertEqual([e[2]["key"] for e in self.ctx.input.events if e[1]=="key_down"], ["z"])
         frame.image[650:,950:] = 0
         self.assertFalse(empty_meter(frame))
+
+    def test_delayed_meter_never_repeats_food_key(self):
+        self.ctx.grab_frame.return_value = depleted()
+        eat_food(self.ctx)
+        self.assertFalse(eat_food(self.ctx))
+        keys = [e[2]["key"] for e in self.ctx.input.events if e[1] == "key_down"]
+        self.assertEqual(keys, ["z"])
+
+    def test_eat_again_cancels_once_and_backs_off(self):
+        dialog = food_question()
+        self.ctx.grab_frame.side_effect = [depleted(), dialog, dialog]
+        self.assertTrue(eat_food(self.ctx))
+        self.assertTrue(cancel_extra_food(self.ctx, dialog))
+        self.assertFalse(can_eat(self.ctx))
+        events = self.ctx.input.events
+        self.assertEqual([e[2]["key"] for e in events if e[1] == "key_down"], ["z"])
+        self.assertEqual([e[2] for e in events if e[1] == "move_client"], [{"x": 906, "y": 514}])
+        self.assertEqual(sum(e[1] == "mouse_down" for e in events), 1)
+
+    def test_food_question_requires_both_options_on_two_frames(self):
+        dialog = food_question()
+        other = Frame(dialog.image.copy())
+        other.image[431:481, 850:1000] = 0
+        self.assertIsNone(food_cancel_point(other))
+        self.ctx.grab_frame.return_value = other
+        self.assertFalse(cancel_extra_food(self.ctx, dialog))
+        self.ctx.config.settle.auto_eat_food = False
+        self.ctx.grab_frame.return_value = dialog
+        self.assertFalse(cancel_extra_food(self.ctx, dialog))
+        self.assertFalse(self.ctx.input.events)
 
     def test_1080_shifted_food_slot_uses_z_and_ignores_quantity(self):
         for value in (0, 1, 3, 5, 15):

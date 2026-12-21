@@ -1,19 +1,22 @@
 """中文钓鱼控制台。控件只显示中文，读写沿用现有配置键。"""
-import math
-import random
 import tkinter as tk
-from tkinter import ttk, scrolledtext
+from tkinter import font as tkfont, ttk
 
 from petit_fish import __version__
 from petit_fish.core.config import list_profiles
 from petit_fish.core.types import FishingMode
-from petit_fish.navigation.schema import list_routes
+from petit_fish.navigation.schema import NavigationRoute, list_routes
 from .labels import CAPTURE, INPUT, LOCATION, PROFILES, FISH, route_names
 
-BG, PANEL, FIELD = "#0b1823", "#122636", "#1c384a"
-FG, MUTED, MINT, GOLD = "#f2f8f9", "#abc2ce", "#59e4c5", "#ffce82"
+from .island import (
+    BG, PANEL, FIELD, FG, MUTED, MINT, INK, SUN, GOLD, PAPER, HONEY,
+    Pill, card, badge, rounded, draw_coast, paint_header, sparkle, switch_images,
+)
+
 MODE_LABELS = [
-    ("沿海找鱼（推荐）", FishingMode.PATROL.value),
+    ("中央渔场巡钓", FishingMode.FARM.value),
+    ("走线模式", FishingMode.LINE.value),
+    ("沿海找鱼", FishingMode.PATROL.value),
     ("原地钓鱼", FishingMode.FIXED.value),
     ("按路线钓鱼", FishingMode.ROUTE.value),
     ("只跑路线，不钓鱼", FishingMode.NAV_ONLY.value),
@@ -21,9 +24,11 @@ MODE_LABELS = [
 LABEL_TO_MODE = dict(MODE_LABELS)
 MODE_TO_LABEL = {v: k for k, v in MODE_LABELS}
 HINT = {
+    FishingMode.LINE.value: "站在任意一条白线旁，持竿沿线向前看。自动观察两侧水面，钓完回线，尽头折返。",
+    FishingMode.FARM.value: "推荐从中央平台下方直岸偏右起步，面向下方水塘。海边请选「沿海找鱼」。",
     FishingMode.PATROL.value: "沿海岸行走，发现鱼就停下抛竿。遇桥会折返。",
     FishingMode.FIXED.value: "角色留在原地，只钓附近能抛到的鱼。",
-    FishingMode.ROUTE.value: "按选定路线走，到钓点后自动找鱼。",
+    FishingMode.ROUTE.value: "河鱼岸线边走边找鱼。其他路线按钓点停靠。",
     FishingMode.NAV_ONLY.value: "沿选定路线移动，不会抛竿。适合先试走。",
 }
 
@@ -57,57 +62,6 @@ class Choice(ttk.Combobox):
             self.set(value)
 
 
-def draw_coast(canvas, w, h, font):
-    """待机画面，按可用空间绘制海岸、月光和浮漂。"""
-    canvas.delete("all")
-    if w < 80 or h < 60:
-        return
-    horizon = int(h*.61)
-    rng = random.Random(42)
-    for i in range(60):
-        t = i/60
-        r, g, b = ((15+15*t, 42+84*t, 59+86*t) if t < .61 else
-                   (13+10*(1-t), 46+92*(1-t), 63+83*(1-t)))
-        canvas.create_rectangle(0, h*t, w, h*(t+1/60)+1,
-                                fill=f"#{int(r):02x}{int(g):02x}{int(b):02x}", outline="")
-    for _ in range(37):
-        x, y = rng.uniform(.54,.98)*w, rng.uniform(.04,.48)*h
-        canvas.create_line(x,y,x+1,y+1,fill="#93cfde",width=rng.choice([1,1,2]))
-    mx, my = w*.78, h*.30
-    for size, color in ((.145,"#246079"),(.125,"#39778b"),(.099,"#ffe4aa")):
-        r = h*size
-        canvas.create_oval(mx-r,my-r,mx+r,my+r,fill=color,outline="")
-    for phase, base, color in ((0, .49,"#215466"), (2, .55,"#153f50")):
-        pts = [(0,horizon)]
-        for i in range(40):
-            y = base+.044*math.sin(.54*i+phase)+.012*math.cos(i*1.4)
-            pts.append((w*i/39,h*y))
-        canvas.create_polygon(*pts,(w,horizon),fill=color,outline="")
-    canvas.create_line(0,horizon,w,horizon,fill="#5aa6aa")
-    for _ in range(90):
-        x, y = rng.random()*w, rng.uniform(.62,.98)*h
-        color = "#ffd799" if abs(x-mx) < .065*w else "#317483"
-        canvas.create_line(x,y,x+rng.uniform(4, .05*w),y,fill=color)
-    x, y = .83*w, .78*h
-    for radius in (.058,.09):
-        canvas.create_oval(x-w*radius,y-h*radius*.32,x+w*radius,y+h*radius*.32,outline="#6cb9bc")
-    canvas.create_line(.995*w,0,.85*w,.28*h,x,y-12,smooth=True,width=1,fill="#93cccf")
-    canvas.create_line(x,y-27,x,y,fill=FG,width=2)
-    canvas.create_oval(x-7,y-15,x+7,y+1,fill="#ff895d",outline="")
-    canvas.create_line(x-7,y-5,x+7,y-5,fill=FG,width=4)
-    for i in range(49):
-        canvas.create_rectangle(w*i/80,0,w*(i+1)/80+1,h,fill="#102b3c",outline="",
-                                stipple="" if i < 38 else ("gray75" if i<42 else "gray50" if i<46 else "gray25"))
-    if h < 170:
-        canvas.create_text(20,h/2,anchor="w",text="到岸边拿好鱼竿，关掉地图后点击开始",fill=FG,font=font(14))
-        return
-    canvas.create_text(.055*w, .20*h, anchor="w",text="出发前，准备好这三步",fill=FG,font=font(20,True))
-    for i, step in enumerate(("走到岸边，拿出鱼竿", "关掉地图，让海面和岸边同时入镜", "选好模式，点击左下角的开始按钮")):
-        yy = h*(.40+.18*i)
-        canvas.create_text(.055*w,yy,text=f"0{i+1}",font=font(14,True),fill=MINT,anchor="w")
-        canvas.create_text(.055*w+abs(font(34)[1]),yy,text=step,font=font(14),fill="#d4e7ed",anchor="w")
-
-
 def build_layout(app):
     root = app.root
     scale = max(.92, min(1.5, root.winfo_fpixels("1i")/96, root.winfo_screenwidth()/1160,
@@ -122,12 +76,18 @@ def build_layout(app):
     root.option_add("*TCombobox*Listbox.font", font())
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure("Sea.TCombobox", padding=px(6), arrowsize=px(14), foreground=FG,
+    style.configure("Sea.Vertical.TScrollbar", gripcount=0, arrowsize=px(10), background="#d5c9a8",
+                    troughcolor=PANEL, darkcolor=PANEL, lightcolor=PANEL, bordercolor=PANEL,
+                    arrowcolor=MUTED, relief="flat")
+    style.configure("Sea.Horizontal.TScale", background=MINT, troughcolor=FIELD,
+                    lightcolor=MINT, darkcolor=MINT, bordercolor=FIELD, sliderlength=px(17))
+    style.map("Sea.Horizontal.TScale", background=[("active", SUN)])
+    style.configure("Sea.TCombobox", padding=(px(2),px(5)), arrowsize=px(14), foreground=FG,
                     fieldbackground=FIELD, background=FIELD, arrowcolor=MINT,
                     lightcolor=FIELD, darkcolor=FIELD, bordercolor=FIELD)
     style.map("Sea.TCombobox", fieldbackground=[("readonly",FIELD)], foreground=[("readonly", FG)],
               selectbackground=[("readonly",FIELD)], selectforeground=[("readonly",FG)],
-              bordercolor=[("focus", MINT)])
+              bordercolor=[("focus", MINT)], background=[("readonly",FIELD)])
     def row(parent, color=PANEL, **kw):
         f = tk.Frame(parent,bg=color)
         f.pack(fill="x",**kw)
@@ -135,48 +95,70 @@ def build_layout(app):
     def label(parent, text, n=14, color=FG, bold=False, **kw):
         return tk.Label(parent, text=text, font=font(n,bold), bg=parent["bg"], fg=color,
                         bd=0, anchor="w", **kw)
-    def button(parent, text, action, bg=FIELD, fg=FG, n=14):
-        return tk.Button(parent,text=text,command=action,font=font(n,True),bg=bg,fg=fg,
-                         activebackground="#2a5366",activeforeground=FG,disabledforeground="#7d96a4",
-                         relief="flat",bd=0,cursor="hand2",padx=px(11),pady=px(7))
-    head = row(root, BG, padx=px(21), pady=px(14))
-    mark = tk.Canvas(head,width=px(44),height=px(39),bg=BG,highlightthickness=0)
-    mark.pack(side="left",padx=(0,px(9)))
-    mark.create_polygon(*[px(i) for i in (3,10,14,17,3,25)],fill=MINT)
-    mark.create_oval(px(10),px(8),px(39),px(27),fill=MINT,outline="")
-    mark.create_oval(px(30),px(13),px(34),px(17),fill=BG,outline="")
-    mark.create_line(*[px(i) for i in (4,32,13,29,24,35,37,31)],smooth=True,width=2,fill="#5eb7e4")
-    label(head,"星布谷地",21,FG,True).pack(side="left")
-    label(head,"自动钓鱼",18,MINT,True).pack(side="left",padx=px(10))
-    label(head,"v"+__version__,12,MUTED).pack(side="left")
-    button(head,"重新检测",app._refresh_window_status).pack(side="right")
-    app.window_badge = label(head,"",13,MUTED,textvariable=app.var_window_status)
-    app.window_badge.pack(side="right",padx=px(13))
+    def button(parent, text, action, bg=FIELD, fg=FG, n=14, **kw):
+        return Pill(parent,text,action,bg,fg,font(n,True),px,**kw)
 
+    head = tk.Canvas(root,bg=HONEY,height=px(77),bd=0,highlightthickness=0)
+    head.pack(fill="x",pady=(0,px(4)))
+    mark = badge(head,px(49),"logo")
+    mark.place(x=px(18),y=px(9))
+    refresh = button(head,"重新检测",app._refresh_window_status,INK,PAPER,13,icon="refresh")
+    refresh.place(relx=1,x=-px(18),y=px(33),anchor="e",height=px(36))
+    tabs = tk.Frame(head,bg=INK)
+    tab_width = px(344)
+
+    def fit_header(_=None):
+        w, h = head.winfo_width(), head.winfo_height()
+        if w < 2:
+            return
+        paint_header(head,w,h,px)
+        head.create_text(px(77),px(33),text="星布谷地",font=font(22,True),anchor="w",fill=INK)
+        head.create_text(px(174),px(34),text="通用版",font=font(18,True),anchor="w",fill=FG)
+        # 窄窗右侧完整保留权限和操作提示，版本号可从窗口标题查看。
+        if w >= px(1040):
+            head.create_text(px(258),px(36),text="V"+__version__,font=font(12),anchor="w",fill=FG)
+        mid = w//2
+        rounded(head,mid-tab_width//2-px(13),px(10),tab_width+px(26),px(47),px(24),INK)
+        tabs.place(x=mid,y=px(33),anchor="center",width=tab_width,height=px(37))
+        status, _, detail = app.var_window_status.get().partition("\n")
+        right = w-px(30)-refresh.winfo_reqwidth()
+        color = MINT if status=="游戏已连接" else "#934817"
+        box = head.create_text(right,px(23 if detail else 33),anchor="e",fill=INK,
+                               font=font(13,True),text=status)
+        x = head.bbox(box)[0]-px(9)
+        y = px(23 if detail else 33)
+        head.create_oval(x-px(4),y-px(4),x+px(4),y+px(4),fill=color,outline=PAPER,width=px(1))
+        head.create_text(right,px(44),anchor="e",text=detail,fill=FG,font=font(12))
+
+    head.bind("<Configure>",fit_header)
+    app.var_window_status.trace_add("write",lambda *_:fit_header())
     main = tk.Frame(root,bg=BG)
-    main.pack(fill="both",expand=True,padx=px(19),pady=(0,px(17)))
-    side = tk.Frame(main,width=px(352),bg=PANEL)
-    side.pack(side="left",fill="y")
+    main.pack(fill="both",expand=True,padx=px(18),pady=(0,px(15)))
+    side = card(main,px,side="left",fill="y",pad=10)
+    side.configure(width=px(336))
     side.pack_propagate(False)
-    foot = row(side,side="bottom",padx=px(16),pady=px(15))
-    hot = row(foot,side="bottom",pady=(px(10),0))
-    label(hot,"F9  暂停 / 继续      F10  立即停止",13,MUTED).pack()
-    app._btn_stop = button(foot,"停止",app._stop_session,"#553340","#ffb5ad",16)
-    app._btn_stop.pack(side="right",ipadx=px(8),ipady=px(4))
+    foot = row(side,side="bottom",padx=px(8),pady=px(9))
+    hot = row(foot,side="bottom",pady=(px(9),0))
+    keys = tk.Frame(hot,bg=PANEL)
+    keys.pack()
+    for key, tip in ((app.config.hotkeys.toggle_run,"暂停 / 继续"),(app.config.hotkeys.emergency_stop,"立即停止")):
+        label(keys,key.upper(),12,FG,True).pack(side="left",padx=(px(10),px(5)))
+        label(keys,tip,12,MUTED).pack(side="left",padx=(0,px(8)))
+    app._btn_stop = button(foot,"停止",app._stop_session,INK,PAPER,15,icon="stop")
+    app._btn_stop.pack(side="right",ipady=px(6))
     app._btn_stop.configure(state="disabled")
-    app._btn_start = button(foot,"开始钓鱼",app._start_live,MINT,"#0b3434",16)
-    app._btn_start.pack(side="left",fill="x",expand=True,ipady=px(4),padx=(0,px(9)))
-    tabs = row(side)
+    app._btn_start = button(foot,"开始钓鱼",app._primary_action,SUN,INK,17,icon="play",raised=True)
+    app._btn_start.pack(side="left",fill="x",expand=True,ipady=px(6),padx=(0,px(9)))
     pages, buttons = [], []
     holder = tk.Frame(side,bg=PANEL)
     holder.pack(fill="both",expand=True)
     def show(index):
         for i,btn in enumerate(buttons):
-            btn.configure(bg=PANEL if i==index else "#0f202e",fg=MINT if i==index else MUTED)
+            btn.configure(bg=SUN if i==index else INK,fg=INK if i==index else PAPER)
         pages[index].tkraise()
     for i, title in enumerate(("常用设置", "高级设置", "工具箱")):
-        btn = button(tabs,title,lambda i=i:show(i))
-        btn.pack(side="left",expand=True,fill="x",ipady=px(5))
+        btn = button(tabs,title,lambda i=i:show(i),icon=("settings","gear","bag")[i])
+        btn.place(relx=i/3,rely=0,relwidth=1/3,relheight=1)
         buttons.append(btn)
         shell = tk.Frame(holder,bg=PANEL)
         shell.place(relwidth=1,relheight=1)
@@ -184,9 +166,9 @@ def build_layout(app):
     show(0)
     def page(shell):
         canvas = tk.Canvas(shell,bg=PANEL,highlightthickness=0)
-        sb = ttk.Scrollbar(shell,command=canvas.yview)
+        sb = ttk.Scrollbar(shell,command=canvas.yview,style="Sea.Vertical.TScrollbar")
         canvas.configure(yscrollcommand=sb.set)
-        body = tk.Frame(canvas,bg=PANEL,padx=px(16),pady=px(10))
+        body = tk.Frame(canvas,bg=PANEL,padx=px(12),pady=px(5))
         item = canvas.create_window(0,0,anchor="nw",window=body)
         def resize(_):
             canvas.itemconfigure(item,width=canvas.winfo_width())
@@ -206,66 +188,138 @@ def build_layout(app):
         root.bind_all("<MouseWheel>",wheel,add="+")
         return body
     common, advanced, tools = map(page,pages)
-    def heading(parent,text):
-        label(parent,text,14,MINT,True).pack(anchor="w",pady=(px(10),px(6)))
+    def heading(parent,text,kind):
+        line = row(parent,pady=(px(8),px(5)))
+        badge(line,px(28),kind).pack(side="left",padx=(0,px(7)))
+        label(line,text,17,FG,True).pack(side="left")
+        rule = tk.Canvas(line,width=1,height=px(18),bg=PANEL,bd=0,highlightthickness=0)
+        rule.pack(side="left",fill="x",expand=True,padx=(px(10),0))
+        def draw(e):
+            rule.delete("all")
+            rule.create_line(0,e.height/2,e.width-px(17),e.height/2,
+                             fill="#dfc995",width=px(1.5),dash=(px(3),px(4)))
+            sparkle(rule,e.width-px(7),e.height/2,px(7),"#e9ad45")
+        rule.bind("<Configure>",draw)
     def hint(parent,text,**kw):
         note = label(parent,text,13,MUTED,justify="left",wraplength=px(290),**kw)
         note.pack(fill="x",pady=(px(2),px(5)))
         return note
+    def field(parent):
+        bg = tk.Canvas(parent,bg=PANEL,width=1,height=px(34),bd=0,highlightthickness=0)
+        bg.pack(side="left",expand=True,fill="x")
+        def paint(e):
+            bg.delete("all")
+            rounded(bg,0,0,e.width,e.height,px(14),FIELD)
+        bg.bind("<Configure>",paint)
+        return bg
     def choice(parent,title,var,values):
         line = row(parent,pady=px(5))
         label(line,title,width=8).pack(side="left")
-        entry = Choice(line,var,values,font())
-        entry.pack(side="left",expand=True,fill="x")
+        entry = Choice(field(line),var,values,font())
+        entry.place(x=px(10),relwidth=1,width=-px(20),rely=.5,anchor="w")
         entry.bind("<MouseWheel>",lambda _:"break")
         return entry
+    switches = switch_images(px)
     def toggle(parent,text,var):
-        tk.Checkbutton(parent,text=text,variable=var,bg=PANEL,fg=FG,selectcolor=FIELD,
-                       activebackground=PANEL,activeforeground=MINT,font=font(),anchor="w",
-                       cursor="hand2",highlightthickness=0,bd=0).pack(fill="x",pady=px(4))
+        line = row(parent,pady=px(5))
+        knob = tk.Checkbutton(line,variable=var,bg=PANEL,selectcolor=PANEL,indicatoron=False,
+                              activebackground=PANEL,relief="flat",image=switches[0],
+                              selectimage=switches[1],cursor="hand2",highlightthickness=0,bd=0)
+        knob.images = switches
+        knob.pack(side="right")
+        title = label(line,text,14,FG,cursor="hand2")
+        title.pack(side="left",expand=True,fill="x")
+        title.bind("<Button-1>",lambda _:knob.invoke())
     def scale_row(title,var,lo,hi):
-        line = row(advanced,pady=px(3))
+        line = row(advanced,pady=px(6))
         label(line,title).pack(side="left")
-        tk.Scale(line,from_=lo,to=hi,resolution=.01,orient="horizontal",variable=var,
-                 bg=PANEL,fg=FG,troughcolor=FIELD,activebackground=MINT,highlightthickness=0,
-                 font=font(12),bd=0).pack(side="right",fill="x",expand=True,padx=(px(14),0))
+        value = label(line,"",13,MINT,True,width=5)
+        value.pack(side="right")
+        def sync(*_):
+            value.configure(text=f"{var.get():.2f}")
+        var.trace_add("write",sync)
+        sync()
+        slider = ttk.Scale(line,from_=lo,to=hi,orient="horizontal",variable=var,
+                           style="Sea.Horizontal.TScale",length=px(90))
+        slider.pack(side="left",fill="x",expand=True,padx=px(10))
+        slider.bind("<ButtonRelease-1>",lambda _:var.set(round(var.get(),2)))
 
-    heading(common,"怎么钓")
+    heading(common,"钓鱼计划","float")
     choice(common,"钓鱼模式",app.var_mode_label,{s:s for s,_ in MODE_LABELS})
     mode_hint = hint(common,"")
     mode_row = row(common)
     choose_side = choice(mode_row,"出发方向",app.var_direction,{s:s for s in ("面海向右","面海向左")})
+    sand_row = tk.Frame(mode_row,bg=PANEL)
+    toggle(sand_row,"沿干湿沙滩分界线纠偏",app.var_sand_guide)
     app._combo_route = choice(mode_row,"选择路线",app.var_route,route_names(list_routes(app.project_root)))
+    edit_row = tk.Frame(mode_row,bg=PANEL)
+    button(edit_row,"编辑路线",app._open_route_editor).pack(side="left",expand=True,fill="x",padx=(0,px(3)))
+    button(edit_row,"导入新地图",lambda: app._open_route_editor(river=True)).pack(side="left",expand=True,fill="x")
+    farm_map = button(mode_row,"查看地图和推荐起点",app._open_farm_map,FIELD,FG,13,icon="map")
     region = tk.Frame(common,bg=PANEL)
     choice(region,"选择鱼种",app.var_filter,FISH)
     cap = row(region,pady=px(5))
     label(cap,"钓几条停",width=8).pack(side="left")
-    tk.Spinbox(cap,from_=0,to=9999,textvariable=app.var_max_catches,width=6,font=font(),
-               bg=FIELD,buttonbackground=FIELD,fg=FG,insertbackground=FG,relief="flat").pack(side="left",ipady=px(5))
+    def step(amount):
+        try:
+            count = app.var_max_catches.get()
+        except (ValueError,tk.TclError):
+            count = 0
+        app.var_max_catches.set(max(0,min(9999,count+amount)))
+    for direction in (-1,1):
+        btn = button(cap,"−" if direction<0 else "+",lambda d=direction:step(d),FIELD,FG,17)
+        btn.configure(width=px(32),height=px(32))
+        btn.pack(side="left")
+        if direction < 0:
+            counter = tk.Entry(cap,textvariable=app.var_max_catches,width=5,font=font(15,True),
+                               bg=PANEL,fg=MINT,insertbackground=FG,justify="center",relief="flat")
+            counter.pack(side="left",ipady=px(3))
     label(cap,"0 表示不限",13,MUTED).pack(side="left",padx=px(10))
-    tk.Frame(region,bg=FIELD,height=1).pack(fill="x",pady=(px(13),0))
-    heading(region,"自动帮我")
+    heading(region,"自动助手","leaf")
     toggle(region,"力气不足时按 Z 吃食物",app.var_auto_eat)
-    hint(region,"开启前，先把食物放进游戏的 Z 快捷栏。")
+    hint(region,"请先把食物放进游戏的 Z 快捷栏。")
     toggle(region,"领取月卡和季卡的每日奖励",app.var_auto_claim)
     def update_mode(*_):
         current = LABEL_TO_MODE.get(app.var_mode_label.get(),FishingMode.PATROL.value)
+        river = False
+        if current in (FishingMode.ROUTE.value, FishingMode.NAV_ONLY.value):
+            try:
+                river = NavigationRoute.from_file(app.project_root/app.var_route.get()).info.river is not None
+            except (OSError, ValueError):
+                pass
         mode_hint.configure(text=HINT[current])
-        choose_side.master.pack_forget()
-        app._combo_route.master.pack_forget()
+        if river:
+            mode_hint.configure(text="河鱼岸线 · 请站到 1 号起点，拿好鱼竿并面向水面。", fg=MINT)
+        else:
+            mode_hint.configure(fg=MUTED)
+        choose_side.master.master.pack_forget()
+        sand_row.pack_forget()
+        app._combo_route.master.master.pack_forget()
+        edit_row.pack_forget()
+        farm_map.pack_forget()
         if current == FishingMode.PATROL.value:
-            choose_side.master.pack(fill="x",pady=px(5))
-        elif current != FishingMode.FIXED.value:
-            app._combo_route.master.pack(fill="x",pady=px(5))
+            choose_side.master.master.pack(fill="x",pady=px(5))
+            sand_row.pack(fill="x")
+        elif current == FishingMode.FARM.value:
+            farm_map.pack(fill="x",pady=px(3))
+        elif current in (FishingMode.ROUTE.value, FishingMode.NAV_ONLY.value):
+            app._combo_route.master.master.pack(fill="x",pady=px(5))
+            edit_row.pack(fill="x",pady=px(3))
         if current == FishingMode.NAV_ONLY.value:
             region.pack_forget()
-            app._btn_start.configure(text="开始跑路线")
+            app._start_label = "开始跑路线"
         else:
             region.pack(fill="x")
-            app._btn_start.configure(text="开始钓鱼")
+            app._start_label = ("开始渔场巡钓" if current == FishingMode.FARM.value else
+                                "开始走线钓鱼" if current == FishingMode.LINE.value else
+                                "开始河鱼巡钓" if river else
+                                "开始沿海找鱼" if current == FishingMode.PATROL.value else "开始钓鱼")
+        if not app._running:
+            app._btn_start.configure(text=app._start_label)
     app.var_mode_label.trace_add("write",update_mode)
+    app.var_route.trace_add("write",update_mode)
     update_mode()
-    heading(advanced,"识别与操作")
+    heading(advanced,"识别与操作","tune")
     hint(advanced,"正常使用无需调整。更改后下次启动钓鱼时生效。")
     profiles = list_profiles(app.project_root) or ["default_1080p"]
     app._combo_profile = choice(advanced,"场景预设",app.var_profile,{v:PROFILES.get(v,v) for v in profiles})
@@ -276,52 +330,91 @@ def build_layout(app):
     scale_row("抛竿灵敏度",app.var_drag_gain,.1,1.5)
     hint(advanced,"总是抛过头就调低，投不够远就调高。")
     toggle(advanced,"识别渔获弹窗中的文字",app.var_enable_ocr)
-    heading(advanced,"仅用于离线练习")
+    heading(advanced,"离线练习专用","demo")
     toggle(advanced,"练习时显示抛竿力度条",app.var_use_power_bar)
     scale_row("开始警戒",app.var_warn_enter,.15,.55)
     scale_row("松线防断",app.var_danger_enter,.35,.85)
-    heading(tools,"练习与路线")
-    app._btn_demo = button(tools,"离线练习",app._start_demo)
-    app._btn_demo.pack(fill="x",pady=px(4))
-    hint(tools,"不用打开游戏，在模拟画面中试钓。")
-    button(tools,"编辑钓鱼路线",app._open_route_editor).pack(fill="x",pady=px(4))
-    heading(tools,"遇到问题")
-    for caption,action in (("检查游戏和运行权限",app._show_doctor_dialog),
-                           ("显示或隐藏识别框   F7",app._overlay.toggle),
-                           ("校准识别区域和颜色",app._open_calibrator),
-                           ("打开软件目录",app._open_data_dir)):
-        button(tools,caption,action).pack(fill="x",pady=px(4))
-    hint(tools,"运行中按 F8 保存游戏截图，文件在 logs 目录。")
+    heading(tools,"随身工具","folder")
+    grid = tk.Frame(tools,bg=PANEL)
+    grid.pack(fill="x",pady=px(8))
+    for i,(name,icon,action) in enumerate((
+        ("离线练习","demo",app._start_demo), ("编辑路线","map",app._open_route_editor),
+        ("环境自检","check",app._show_doctor_dialog), ("渔场地图","map",app._open_farm_map),
+        ("校准画面","tune",app._open_calibrator), ("软件目录","folder",app._open_data_dir),
+    )):
+        tile = badge(grid,px(58),icon)
+        btn = tk.Button(grid,text=name,image=tile.icon,compound="top",command=action,
+                        bg=PANEL,fg=FG,font=font(13,True),activebackground=FIELD,
+                        activeforeground=MINT,relief="flat",bd=0,highlightthickness=0,
+                        padx=0,pady=px(5),cursor="hand2")
+        btn.icon = tile.icon
+        tile.destroy()
+        btn.grid(row=i//3,column=i%3,sticky="ew",pady=px(6))
+        grid.columnconfigure(i%3,weight=1,uniform="tool")
+        btn.bind("<Enter>",lambda e:e.widget.configure(bg=FIELD))
+        btn.bind("<Leave>",lambda e:e.widget.configure(bg=PANEL))
+        if i==0:
+            app._btn_demo = btn
+    heading(tools,"使用提示","book")
+    hint(tools,"离线练习使用模拟画面，可以先试试抛竿。")
+    hint(tools,"操作无响应时，点「环境自检」检查权限。")
+    hint(tools,"运行中按 F8 保存截图，文件在 logs 目录。")
 
     right = tk.Frame(main,bg=BG)
     right.pack(side="right",fill="both",expand=True,padx=(px(14),0))
-    summary = row(right,pady=(0,px(12)))
+    summary = card(right,px,fill="x",pady=(0,px(10)),pad=8)
+    sizes = [(n,tkfont.Font(font=font(n,True))) for n in range(16,10,-1)]
+    def fit_value(display,value):
+        last = None
+        def fit(*_):
+            nonlocal last
+            key = (display.winfo_width(),value.get())
+            if last == key or key[0] < 2:
+                return
+            last = key
+            n = next((n for n,f in sizes if f.measure(key[1]) <= key[0]-4),11)
+            display.configure(font=font(n,True))
+        value.trace_add("write",fit)
+        display.bind("<Configure>",fit)
     for i,(name,value,color) in enumerate((
         ("当前状态",app.stat_state,MINT),("本次钓获",app.stat_catches,GOLD),("抛竿次数",app.stat_casts,FG),
         ("移动情况",app.stat_nav,FG),("鱼线状态",app.stat_tension,FG),("平均效率",app.stat_rate,FG))):
-        card = tk.Frame(summary,bg=PANEL,padx=px(14),pady=px(8))
+        cell = tk.Frame(summary,bg=PANEL,padx=px(8),pady=px(6))
         summary.columnconfigure(i%3,weight=1,uniform="stat")
-        card.grid(row=i//3,column=i%3,sticky="ew")
-        label(card,name,12,MUTED).pack(anchor="w")
-        label(card,"",15,color,True,textvariable=value,width=1).pack(fill="x",pady=(px(2),0))
-    footer = row(right,side="bottom",pady=(px(12),0))
-    bar = row(footer,padx=px(15),pady=px(7))
-    label(bar,"运行记录",14,FG,True).pack(side="left")
-    app._log_box = scrolledtext.ScrolledText(footer,bg=PANEL,fg=MUTED,font=font(12),wrap="word",
-                                             relief="flat",state="disabled",height=5,bd=0)
-    app._log_box.pack(fill="x",padx=px(15),pady=(0,px(10)))
+        cell.grid(row=i//3,column=i%3,sticky="ew")
+        badge(cell,px(39),("start","fish","float","compass","hook","meter")[i]).pack(
+            side="left",padx=(0,px(8)))
+        body = tk.Frame(cell,bg=PANEL)
+        body.pack(side="left",fill="x",expand=True)
+        label(body,name,13,MUTED).pack(anchor="w")
+        display = label(body,"",16,color,True,textvariable=value,width=1)
+        display.pack(fill="x",pady=(px(1),0))
+        fit_value(display,value)
+    footer = card(right,px,fill="x",side="bottom",pady=(px(10),0),pad=8)
+    bar = row(footer,padx=px(9),pady=(0,px(4)))
+    badge(bar,px(27),"book").pack(side="left",padx=(0,px(6)))
+    label(bar,"运行记录",15,FG,True).pack(side="left")
+    logs = tk.Frame(footer,bg=PANEL)
+    logs.pack(fill="x",padx=px(13),pady=(0,px(5)))
+    app._log_box = tk.Text(logs,bg=PANEL,fg=MUTED,font=font(13),wrap="word",highlightthickness=0,
+                           relief="flat",state="disabled",height=4,bd=0,spacing3=px(2))
+    scroll = ttk.Scrollbar(logs,command=app._log_box.yview,style="Sea.Vertical.TScrollbar")
+    app._log_box.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right",fill="y")
+    app._log_box.pack(side="left",fill="both",expand=True)
     def toggle_log():
-        if app._log_box.winfo_manager():
-            app._log_box.pack_forget()
+        if logs.winfo_manager():
+            logs.pack_forget()
             fold.configure(text="展开")
         else:
-            app._log_box.pack(fill="x",padx=px(15),pady=(0,px(10)))
+            logs.pack(fill="x",padx=px(13),pady=(0,px(5)))
             fold.configure(text="收起")
-    fold = button(bar,"收起",toggle_log,PANEL,MINT,12)
+    fold = button(bar,"收起",toggle_log,FIELD,FG,12)
     fold.pack(side="right")
     app._append_log("准备好后点击开始，程序会切回游戏。请保持游戏在前台。")
     app._append_log("白线、黄线会持续收线，红线会短按防断。")
-    canvas = app._preview_canvas = tk.Canvas(right,bg="#102b3c",highlightthickness=0,bd=0,width=1,height=1)
+    preview = card(right,px,fill="both",expand=True,pad=8)
+    canvas = app._preview_canvas = tk.Canvas(preview,bg="#d7eee0",highlightthickness=0,bd=0,width=1,height=1)
     canvas.pack(fill="both",expand=True)
     def layout_preview(e):
         if app._preview_photo is None:

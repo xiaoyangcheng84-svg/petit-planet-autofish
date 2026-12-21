@@ -25,8 +25,9 @@ from petit_fish.core.events import Event, EventBus
 from petit_fish.core.types import FishingMode
 from petit_fish.fishing.runner import FishingSessionRunner, create_simulator_runner
 from petit_fish.gui.calibrator import InteractiveCalibratorWindow
-from petit_fish.gui.overlay import TransparentOverlayWindow
+from petit_fish.gui.overlay import SessionNotice
 from petit_fish.gui.route_editor import RouteEditorWindow
+from petit_fish.gui.river_ui import RiverOverlay, confirm_start
 from petit_fish.navigation.schema import list_routes
 from petit_fish.platform.capture import Win32WindowCapture
 from petit_fish.platform.dpi import enable_dpi_awareness
@@ -34,12 +35,13 @@ from petit_fish.platform.window import WindowManager, is_current_process_admin
 from petit_fish.simulator.mock_game import MockPetitPlanetEnv
 
 
-from .dashboard import LABEL_TO_MODE, MODE_LABELS, MODE_TO_LABEL, build_layout, MINT, GOLD
+from .dashboard import LABEL_TO_MODE, MODE_LABELS, MODE_TO_LABEL, build_layout
+from .island import INK, MINT, PAPER, SUN
 from .labels import PROFILES, STATES, ZONES, route_names, overlay_text, activity_text
 
 
 class AutoFishGUI:
-    """现代化暗色系自动钓鱼主控制台。"""
+    """海岛主题自动钓鱼主窗口。"""
 
     def __init__(self, initial_profile: str | None = None, project_root: Path | None = None) -> None:
         enable_dpi_awareness()
@@ -47,7 +49,7 @@ class AutoFishGUI:
         self.config = load_config(profile_override=initial_profile, root=self.project_root)
 
         self.root = tk.Tk()
-        self.root.title(f"星布谷地 · 自动钓鱼 v{__version__}")
+        self.root.title(f"星布谷地 · 淡水鱼海鱼通用版 V{__version__}")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         icon_path = resolve_project_path("assets/app_icon.ico", self.project_root)
         if icon_path.exists():
@@ -62,7 +64,9 @@ class AutoFishGUI:
         self._sim_env: MockPetitPlanetEnv | None = None
         self._preview_photo: ImageTk.PhotoImage | None = None
         self._last_raw_frame: np.ndarray | None = None
-        self._overlay = TransparentOverlayWindow(self.root)
+        self._notice = SessionNotice(self.root)
+        self._running = self._paused = False
+        self._river_overlay = None
 
         # Tkinter 绑定变量
         self.var_profile = tk.StringVar(value=self.config.profile)
@@ -78,6 +82,7 @@ class AutoFishGUI:
         self.var_auto_eat = tk.BooleanVar(value=self.config.settle.auto_eat_food)
         self.var_auto_claim = tk.BooleanVar(value=self.config.settle.auto_claim_daily)
         self.var_enable_ocr = tk.BooleanVar(value=self.config.settle.enable_ocr)
+        self.var_sand_guide = tk.BooleanVar(value=self.config.navigation.sand_guide)
         self.var_max_catches = tk.IntVar(value=self.config.max_catches)
         self.var_warn_enter = tk.DoubleVar(value=self.config.tension.warn_enter)
         self.var_danger_enter = tk.DoubleVar(value=self.config.tension.danger_enter)
@@ -130,6 +135,7 @@ class AutoFishGUI:
         self.var_auto_eat.set(self.config.settle.auto_eat_food)
         self.var_auto_claim.set(self.config.settle.auto_claim_daily)
         self.var_enable_ocr.set(self.config.settle.enable_ocr)
+        self.var_sand_guide.set(self.config.navigation.sand_guide)
         self.var_max_catches.set(self.config.max_catches)
         self.var_drag_gain.set(self.config.cast.drag_gain)
         self.var_warn_enter.set(self.config.tension.warn_enter)
@@ -147,6 +153,8 @@ class AutoFishGUI:
         pipeline_map = {
             FishingMode.FIXED.value: "assets/pipelines/fishing_fixed.json",
             FishingMode.PATROL.value: "assets/pipelines/fishing_patrol.json",
+            FishingMode.FARM.value: "assets/pipelines/fishing_route.json",
+            FishingMode.LINE.value: "assets/pipelines/fishing_route.json",
             FishingMode.ROUTE.value: "assets/pipelines/fishing_route.json",
             FishingMode.NAV_ONLY.value: "assets/pipelines/auto_navigate.json",
         }
@@ -163,6 +171,7 @@ class AutoFishGUI:
             "navigation": {
                 "route_path": self.var_route.get(),
                 "localizer_backend": self.var_localizer.get(),
+                "sand_guide": bool(self.var_sand_guide.get()),
             },
             "tension": {
                 "warn_enter": float(self.var_warn_enter.get()),
@@ -189,12 +198,11 @@ class AutoFishGUI:
         except Exception:
             pass
         if info is None:
-            text = "未找到游戏 · 打开游戏后重新检测"
+            text = "未找到游戏\n请先打开游戏"
         elif info.elevated and not is_admin:
-            text = "已找到游戏 · 请用管理员身份启动工具"
+            text = "需要管理员权限\n请以管理员身份启动"
         else:
-            text = f"已连接游戏   {info.client_rect.w} × {info.client_rect.h}"
-        self.window_badge.configure(fg=MINT if text.startswith("已连接") else GOLD)
+            text = f"游戏已连接\n{info.client_rect.w} × {info.client_rect.h}"
         self.var_window_status.set(text)
 
     def _open_data_dir(self) -> None:
@@ -202,6 +210,38 @@ class AutoFishGUI:
             os.startfile(str(self.project_root))  # type: ignore[attr-defined]
         except Exception as exc:
             messagebox.showerror("打开失败", str(exc), parent=self.root)
+
+    def _open_farm_map(self) -> None:
+        path = self.project_root / "中央渔场地图.png"
+        if not path.is_file():
+            path = self.project_root / "packaging" / path.name
+        try:
+            with Image.open(path) as source:
+                source.thumbnail((round(self.root.winfo_screenwidth()*.84),
+                                  round(self.root.winfo_screenheight()*.76)))
+                photo = ImageTk.PhotoImage(source, master=self.root)
+        except OSError as exc:
+            messagebox.showerror("无法打开渔场地图", str(exc), parent=self.root)
+            return
+        win = tk.Toplevel(self.root)
+        win.title("中央渔场 · 推荐起点")
+        win.resizable(False, False)
+        w, h = photo.width(), photo.height()
+        canvas = tk.Canvas(win, width=w, height=h, highlightthickness=0)
+        canvas.pack()
+        canvas.photo = photo
+        canvas.create_image(0, 0, image=photo, anchor="nw")
+        # 只在地图窗口叠加标记，原图和游戏画面均保持原样。
+        x, y = round(w*770/1278), round(h*851/1101)
+        r = max(6, round(h*.012))
+        ink, accent = "#102834", "#ffcf46"
+        canvas.create_line(x, y, x, y+7*r, fill=ink, width=7, arrow="last", arrowshape=(16,18,9))
+        canvas.create_line(x, y, x, y+7*r, fill=accent, width=3, arrow="last", arrowshape=(12,14,6))
+        canvas.create_oval(x-r, y-r, x+r, y+r, fill=accent, outline=ink, width=3)
+        canvas.create_rectangle(x-52, y-r-38, x+52, y-r-6, fill=ink, outline="")
+        canvas.create_text(x, y-r-22, text="推荐起点", fill=accent, font=("Microsoft YaHei UI",-16,"bold"))
+        tk.Label(win, bg=ink, fg="white", pady=10, wraplength=w-20,
+                 text="站在下方直岸偏右的黄点，面朝下方水塘。关地图后持竿启动，先沿图向左走。").pack(fill="x")
 
     def _show_doctor_dialog(self) -> None:
         wm = WindowManager(self.config.window)
@@ -241,7 +281,50 @@ class AutoFishGUI:
         )
         messagebox.showinfo("环境自检", msg, parent=self.root)
 
+    def _primary_action(self) -> None:
+        if not self._running:
+            self._start_live()
+            return
+        runner = self._runner
+        if not runner or not runner.is_running:
+            return
+        if runner.engine.is_paused and self._sim_env is None:
+            wm = WindowManager(runner.config.window)
+            info = wm.find_game_window(force_refresh=True)
+            if info is None or not wm.activate(info.hwnd):
+                key = runner.config.hotkeys.toggle_run.upper()
+                self._append_log(f"游戏还没切到前台，请回到游戏后按 {key} 继续。")
+                return
+            self.root.iconify()
+        runner.toggle_pause()
+        self._sync_pause()
+
+    def _sync_pause(self) -> None:
+        runner = self._runner
+        if not self._running or runner is None or runner.engine.is_stopped:
+            return
+        paused = runner.engine.is_paused
+        if paused == self._paused:
+            return
+        self._paused = paused
+        key = runner.config.hotkeys.toggle_run.upper()
+        self._btn_start.configure(text="继续运行" if paused else "暂停运行",
+                                  icon="play" if paused else "pause",bg=SUN if paused else MINT,
+                                  fg=INK if paused else PAPER)
+        mode = MODE_TO_LABEL.get(runner.config.mode.value, "钓鱼")
+        text = f"{mode} · 已暂停  {key} 继续" if paused else f"{mode} · 已继续  {key} 暂停"
+        self.stat_state.set(f"已暂停 · {key} 继续" if paused else "已继续")
+        self._append_log(text)
+        if self._sim_env is None:
+            try:
+                self._notice.show(runner.capture.get_client_rect(), text, paused)
+            except (OSError, tk.TclError, RuntimeError):
+                self._notice.hide()
+
     def _set_running_buttons(self, running: bool) -> None:
+        self._running = running
+        self._paused = False
+        self._notice.hide()
         if running:
             self.stat_state.set("正在启动")
             self.stat_catches.set("0 条 · 金边 0")
@@ -249,7 +332,9 @@ class AutoFishGUI:
             self.stat_nav.set("尚未移动")
             self.stat_rate.set("每小时 0 条")
             self.stat_tension.set("尚未抛竿")
-        self._btn_start.configure(state="disabled" if running else "normal")
+        self._btn_start.configure(text="暂停运行" if running else self._start_label,
+                                  icon="pause" if running else "play",bg=MINT if running else SUN,
+                                  fg=PAPER if running else INK)
         self._btn_demo.configure(state="disabled" if running else "normal")
         self._btn_stop.configure(state="normal" if running else "disabled")
 
@@ -292,12 +377,33 @@ class AutoFishGUI:
                 ):
                     self._relaunch_as_admin()
                 return
+        self._sim_env = None
+        try:
+            self._runner = FishingSessionRunner(cfg, event_bus=self.event_bus, project_root=self.project_root, enable_hotkeys=True)
+        except ValueError as exc:
+            messagebox.showwarning("无法启动", str(exc), parent=self.root)
+            return
+        river = self._runner.context.river
+        if self._runner.config.mode in (FishingMode.FARM, FishingMode.LINE):
+            river = None  # 专用巡钓直接从持竿画面启动，无底图和悬浮窗。
+        if river and river.settings.calibration is None and not confirm_start(self.root, river):
+            self._runner.capture.close()
+            self._runner = None
+            return
+        try:
+            self._runner.prepare_hotkeys()
+        except RuntimeError as exc:
+            self._runner = None
+            self._append_log(str(exc))
+            messagebox.showwarning("暂停或停止键不可用", str(exc), parent=self.root)
+            return
+        if win_info is not None:
             # 自动置顶激活游戏窗口，并最小化本软件避免遮挡 BitBlt 截图
             wm.activate(win_info.hwnd)
             self.root.iconify()
-
-        self._sim_env = None
-        self._runner = FishingSessionRunner(cfg, event_bus=self.event_bus, project_root=self.project_root, enable_hotkeys=True)
+        if river:
+            self._river_overlay = RiverOverlay(self.root, river)
+            self._append_log("河鱼沿岸巡钓 · 绿箭头为地图实测，蓝箭头为移动估算")
         self._set_running_buttons(True)
         self._runner.start(blocking=False)
 
@@ -316,6 +422,7 @@ class AutoFishGUI:
         self._runner.start(blocking=False)
 
     def _stop_session(self) -> None:
+        self._close_river_overlay()
         if self._runner is not None:
             self._runner.stop()
             self._runner = None
@@ -330,19 +437,28 @@ class AutoFishGUI:
         cap.close()
         return frame.image if frame is not None else None
 
-    def _open_route_editor(self) -> None:
+    def _close_river_overlay(self):
+        if self._river_overlay:
+            self._river_overlay.destroy()
+            self._river_overlay = None
+
+    def _open_route_editor(self, river=False) -> None:
         def _after_route_saved(rel_path: str) -> None:
             routes = list_routes(self.project_root) or [rel_path]
             self._combo_route.set_options(route_names(routes))
             self.var_route.set(rel_path)
+            if editor.river:
+                self.var_mode_label.set(MODE_TO_LABEL[FishingMode.ROUTE.value])
             self._append_log(f"已切换路线  {route_names([rel_path])[rel_path]}")
 
-        RouteEditorWindow(
+        editor = RouteEditorWindow(
             self.root,
             self._build_runtime_config(),
             on_route_saved=_after_route_saved,
             project_root=self.project_root,
         )
+        if river:
+            editor.after_idle(editor.new_river)
 
     def _open_calibrator(self) -> None:
         def _after_save(profile_name: str) -> None:
@@ -399,11 +515,18 @@ class AutoFishGUI:
             elif ev.topic == "stats":
                 p = ev.payload
                 name = str(p.get("current_state", "IDLE")).split("/")[-1]
-                self.stat_state.set(STATES.get(name, "运行中"))
+                if name != "PAUSED" and not self._paused:
+                    self.stat_state.set(STATES.get(name, "运行中"))
                 self.stat_catches.set(f"{p.get('catches', 0)} 条 · 金边 {p.get('gold_catches', 0)}")
                 spots = p.get("spots_visited", 0)
                 wp = p.get("waypoints_reached", 0)
-                if self._runner and self._runner.config.mode == FishingMode.PATROL:
+                if self._runner and self._runner.config.mode == FishingMode.FARM:
+                    self.stat_nav.set(f"过角 {wp} · 脱困 {p.get('unstuck_recoveries', 0)}")
+                elif self._runner and self._runner.config.mode == FishingMode.LINE:
+                    self.stat_nav.set(f"{p.get('current_waypoint') or '找白线'} · 折返 {wp}")
+                elif self._runner and self._runner.context.river:
+                    self.stat_nav.set(f"岸线 {p.get('current_waypoint') or '定位中'} · 发现鱼 {spots} 次")
+                elif self._runner and self._runner.config.mode == FishingMode.PATROL:
                     direction = self._runner.context.coastline_navigator.direction
                     self.stat_nav.set(("面海向右" if direction == "clockwise" else "面海向左") +
                                       f" · 脱困 {p.get('unstuck_recoveries', 0)}")
@@ -417,9 +540,11 @@ class AutoFishGUI:
                 self.stat_tension.set(ZONES.get(zone,"等待咬钩") if zone != "safe" or name == "REELING" else "等待收线")
             elif ev.topic == "preview":
                 latest_preview = ev
-            elif ev.topic == "toggle_overlay":
-                self._overlay.toggle()
+            elif ev.topic == "coast_takeover":
+                self.var_mode_label.set(MODE_TO_LABEL[FishingMode.PATROL.value])
+                self.var_direction.set("面海向左")
             elif ev.topic == "session_ended":
+                self._close_river_overlay()
                 self._set_running_buttons(False)
                 self.stat_state.set("已停止")
                 if self.root.state() == "iconic":
@@ -435,16 +560,18 @@ class AutoFishGUI:
             if isinstance(raw, np.ndarray) or isinstance(img, np.ndarray):
                 self._update_preview_widget(raw if isinstance(raw, np.ndarray) else img,
                                             latest_preview.payload.get("overlays", []))
-            if self._overlay.visible and self._runner is not None and self._sim_env is None:
-                rect = self._runner.capture.get_client_rect()
-                overlays = latest_preview.payload.get("overlays", [])
-                self._overlay.update_scene(rect, overlays, status_text=f"{self.stat_state.get()} | {self.stat_tension.get()}")
 
+        if self._river_overlay and self._runner:
+            try:
+                self._river_overlay.update(self._runner)
+            except Exception as exc:
+                self._close_river_overlay()
+                self._append_log(f"悬浮小地图显示失败，{exc}")
+        self._sync_pause()
         self.root.after(30, self._drain_events)
 
     def _on_close(self) -> None:
         self._stop_session()
-        self._overlay.destroy()
         self.root.destroy()
 
     def run(self) -> None:

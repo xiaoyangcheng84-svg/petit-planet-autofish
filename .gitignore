@@ -24,6 +24,7 @@ sales/
 tests/test_sales_license.py
 销售交付/
 validation/
+assets/maps/river/
 HANDOVER.md
 
 # Local optional AI models (users place their own .onnx weights)

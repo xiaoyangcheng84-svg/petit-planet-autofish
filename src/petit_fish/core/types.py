@@ -15,8 +15,13 @@ class FishingMode(str, Enum):
 
     FIXED = "fixed"
     PATROL = "patrol"
+    FARM = "farm"
+    LINE = "line"
     ROUTE = "route"
     NAV_ONLY = "nav_only"
+
+
+POND_MODES = (FishingMode.FARM, FishingMode.LINE)
 
 
 class FishTargetFilter(str, Enum):

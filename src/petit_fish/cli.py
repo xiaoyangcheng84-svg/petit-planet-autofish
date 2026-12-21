@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+import threading
+import time
 import tkinter as tk
 
 from petit_fish.core.config import get_project_root, list_profiles, load_config
@@ -69,11 +72,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--gui", action="store_true", help="启动桌面可视化控制台（无参数时默认）")
     p.add_argument("--cli", action="store_true", help="命令行无界面运行实机自动钓鱼")
+    p.add_argument("--river-trial", action="store_true", help="配合 --cli 实测已选河鱼路线，最多一分钟或一条鱼，保存本地诊断帧")
+    p.add_argument("--river-lap", action="store_true", help="实测一圈，按真实位置接入并核验终点，限时四分钟")
+    p.add_argument("--farm-trial", action="store_true", help="中央渔场试跑，四角后返回起始岸段，最多三分钟")
+    p.add_argument("--lap-camera", type=float, help="单圈测试中断后指定当前镜头地图角度，东为 0，南为 90")
+    p.add_argument("--river-map-check", action="store_true", help="仅检查实机地图与河鱼底图的比例和起点，不移动或抛竿")
     p.add_argument("--demo", action="store_true", help="在命令行运行内置物理仿真器闭环测试")
     p.add_argument("--calibrate", action="store_true", help="直接启动交互式 ROI / HSV / 模板校准器")
     p.add_argument("--doctor", action="store_true", help="执行环境、依赖与游戏窗口自检")
     p.add_argument("--profile", default=None, help="指定场景覆盖预设（如 default_1080p / route_coast / night_hdr / canal_bridge）")
-    p.add_argument("--mode", choices=[m.value for m in FishingMode], default=None, help="运行模式：fixed / patrol / route / nav_only")
+    p.add_argument("--mode", choices=[m.value for m in FishingMode], default=None, help="运行模式：fixed / patrol / farm / line / route / nav_only")
     p.add_argument("--route", default=None, help="指定 BGI 风格寻路路线 JSON 路径（如 assets/routes/yuanhangxing_coast_loop.json）")
     p.add_argument("--filter", choices=[f.value for f in FishTargetFilter], default=None, help="鱼影筛选：all / gold_first / gold_only")
     p.add_argument("--max-catches", type=int, default=None, help="最大钓获条数上限（0 表示无限）")
@@ -95,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
             FishingMode.FIXED.value: "assets/pipelines/fishing_fixed.json",
             FishingMode.PATROL.value: "assets/pipelines/fishing_patrol.json",
             FishingMode.ROUTE.value: "assets/pipelines/fishing_route.json",
+            FishingMode.FARM.value: "assets/pipelines/fishing_route.json",
+            FishingMode.LINE.value: "assets/pipelines/fishing_route.json",
             FishingMode.NAV_ONLY.value: "assets/pipelines/auto_navigate.json",
         }
         overrides["mode"] = args.mode
@@ -145,8 +155,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cli:
+        if args.farm_trial and (args.river_trial or args.river_map_check or args.river_lap):
+            raise ValueError("渔场试跑和路线测试请分开使用。")
+        if args.farm_trial:
+            overrides.update(mode=FishingMode.FARM.value, max_duration_min=3, max_catches=0,
+                             settle={"auto_eat_food": False, "auto_claim_daily": False},
+                             debug={"draw_overlay": False, "log_dir": "logs/river_trial"})
+        elif args.river_trial or args.river_map_check or args.river_lap:
+            overrides.update(mode=FishingMode.ROUTE.value, max_duration_min=4 if args.river_lap else 1,
+                             max_catches=0 if args.river_lap else 1,
+                             settle={"auto_eat_food": False, "auto_claim_daily": False},
+                             debug={"draw_overlay": False, "log_dir": "logs/river_trial"})
         cfg = load_config(profile_override=args.profile, extra_overrides=overrides)
         runner = FishingSessionRunner(cfg, enable_hotkeys=True)
+        if args.river_map_check:
+            return _check_river_map(runner)
+        if args.farm_trial:
+            return _river_trial(runner, farm=True)
+        if args.river_trial or args.river_lap:
+            if args.river_lap and runner.context.river and args.lap_camera is not None:
+                runner.context.river.initial_yaw = args.lap_camera
+            return _river_trial(runner, lap=args.river_lap)
         try:
             runner.start(blocking=True)
         except KeyboardInterrupt:
@@ -160,6 +189,99 @@ def main(argv: list[str] | None = None) -> int:
         app.root.after(250, app._on_close)
     app.run()
     return 0
+
+
+def _check_river_map(runner: FishingSessionRunner) -> int:
+    from petit_fish.vision.fishing_hud import Hud, classify_hud
+    from petit_fish.navigation.river_map import StartMap
+    log = logging.getLogger("petit_fish.trial")
+    ctx = runner.context
+    ctx.bind_engine(runner.engine)
+    opened = False
+    try:
+        driver = ctx.river
+        if not driver or not isinstance(driver.map, StartMap):
+            raise ValueError("请先选择自动定位的河鱼路线。")
+        runner.prepare_hotkeys()
+        frame = ctx.grab_frame()
+        if frame is None or classify_hud(frame) in (Hud.CAST, Hud.REEL):
+            raise ValueError("请在游戏前台空闲时检测。")
+        if classify_hud(frame) != Hud.MAP:
+            ctx.input.press_key(driver.settings.map_key)
+            opened = True
+        if driver._wait_hud(Hud.MAP) is None or not ctx.wait_interruptible(.3):
+            raise ValueError("未识别大地图。")
+        frame = ctx.grab_frame()
+        if frame is None or classify_hud(frame) != Hud.MAP:
+            raise ValueError("地图已关闭。")
+        ctx.archiver.save_snapshot("RiverMap", frame.image)
+        driver._auto_pose()
+        x, y = driver.map.expected
+        log.info("地图匹配 比例=%.3f 玩家原图位置=(%.1f,%.1f)", driver.map.scale, x, y)
+        return 0
+    except (RuntimeError, ValueError) as exc:
+        log.warning("地图检测结束，%s", exc)
+        return 1
+    finally:
+        try:
+            if opened and not ctx.is_stopped() and not runner.engine.is_paused:
+                check = ctx.grab_frame()
+                if check is not None and classify_hud(check) == Hud.MAP:
+                    ctx.input.press_key(driver.settings.close_key)
+        finally:
+            runner._cleanup()
+
+
+def _river_trial(runner: FishingSessionRunner, lap=False, farm=False) -> int:
+    """仅本轮限制时长与消耗，不改动用户配置。预览抽样保留到本机。"""
+    import cv2
+    log = logging.getLogger("petit_fish.trial")
+    if runner.context.river is None:
+        log.error("请选择河鱼路线。")
+        runner.capture.close()
+        return 1
+    driver = runner.context.river
+    if farm:
+        driver.trial = True
+    if lap:
+        from petit_fish.navigation.river_map import StartMap
+        if driver.by_time or not driver.path.closed or not isinstance(driver.map, StartMap):
+            log.error("单圈实测需要自动地图校正的闭合岸线。")
+            runner.capture.close()
+            return 1
+        driver.one_lap = True
+        driver.map.bias = (0., 0.)
+    last = {}
+
+    def sample(event):
+        stage = event.payload["stage"]
+        if stage not in ("RiverScan", "RiverFish", "DragCast", "FarmTurn", "FarmEnd"):
+            return
+        now = time.monotonic()
+        if now - last.get(stage, -10.) < (.35 if stage == "DragCast" else .70):
+            return
+        last[stage] = now
+        raw = event.payload["raw_image"]
+        w = min(960, raw.shape[1])
+        small = cv2.resize(raw, (w, round(raw.shape[0]*w/raw.shape[1])), interpolation=cv2.INTER_AREA)
+        small[round(.90*len(small)):] = 0
+        runner.archiver.save_snapshot(stage, small)
+
+    runner.event_bus.subscribe("preview", sample)
+    timer = threading.Timer(180. if farm else 240. if lap else 60., runner.emergency_stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        runner.start(blocking=True)
+    finally:
+        timer.cancel()
+        s = runner.context.stats
+        if lap:
+            log.info("单圈确认=%s 开图%d次 共%.1f秒 最大抽样偏差%.1f 抛竿尝试%d",driver.lap_complete,
+                     driver.map_reads,driver.map_time,driver.max_offset,driver.attempts)
+        log.info("实测结束 %.1f秒 路点=%d 锁鱼=%d 有效抛竿=%d 咬钩=%d 钓获=%d",
+                 s.elapsed_seconds, s.waypoints_reached, s.spots_visited, s.casts, s.bites, s.catches)
+    return int((lap or farm) and not driver.lap_complete)
 
 
 if __name__ == "__main__":

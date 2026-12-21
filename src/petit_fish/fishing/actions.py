@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import sys
 import time
 from typing import Any
 
@@ -14,6 +15,7 @@ from petit_fish.core.config import AppConfig, resolve_project_path
 from petit_fish.core.events import EventBus
 from petit_fish.core.logger import DebugFrameArchiver
 from petit_fish.core.types import (
+    POND_MODES,
     FishShadowCandidate,
     FishingMode,
     FishingStats,
@@ -25,7 +27,7 @@ from petit_fish.core.types import (
 )
 from petit_fish.fishing import live
 from petit_fish.fishing.daily_reward import DailyReward
-from petit_fish.fishing.food import can_eat, eat_food, food_hud
+from petit_fish.fishing.food import can_eat, cancel_extra_food, eat_food, food_hud
 from petit_fish.fishing.new_fish_dialog import NewFishDialog
 from petit_fish.vision.fishing_hud import Hud, cast_bite_button, classify_hud, low_stamina_hud
 from petit_fish.fishing.tension_controller import TensionReelController
@@ -33,7 +35,11 @@ from petit_fish.navigation.coastline import CoastlineVisualNavigator
 from petit_fish.navigation.localizer import UnifiedLocalizer
 from petit_fish.navigation.navigator import AutoNavigator
 from petit_fish.navigation.schema import NavigationRoute
+from petit_fish.navigation.river import RiverDriver
+from petit_fish.navigation.farm import FarmPatrol
+from petit_fish.navigation.white_line import LinePatrol
 from petit_fish.pipeline.registry import ComponentRegistry, CustomAction, CustomRecognition
+from petit_fish.pipeline.schema import PipelineSpec
 from petit_fish.platform.capture import BaseCapture
 from petit_fish.platform.input_ctrl import BaseInputController
 from petit_fish.vision.bite_detector import BiteFusionDetector
@@ -43,6 +49,18 @@ from petit_fish.vision.roi import crop_normalized, render_overlays
 from petit_fish.vision.tension_meter import RedLineTensionMeter
 
 logger = logging.getLogger("petit_fish.actions")
+
+
+def _refresh_idle_timers():
+    """仅刷新本次空闲计时，退出、暂停或失焦后无需恢复电源方案。"""
+    if sys.platform == "win32":
+        import ctypes
+        # ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED，不设置持续标志。
+        try:
+            return bool(ctypes.windll.kernel32.SetThreadExecutionState(0x00000003))
+        except (AttributeError, OSError):
+            return False
+    return True
 
 
 class FishingContext:
@@ -63,6 +81,7 @@ class FishingContext:
         self.is_live = input_ctrl.config.backend != "mock"
         self.focus_guard = None
         self._preview_at = 0.
+        self._next_idle_refresh = 0.
         self._preview_stage = ""
         self.event_bus = event_bus
         self.archiver = archiver
@@ -86,6 +105,7 @@ class FishingContext:
         # 自动寻路子系统（小地图定位 + 路线引擎 + 纯视觉海岸线巡航）
         self.localizer = UnifiedLocalizer(config.navigation, project_root=project_root)
         self.navigator: AutoNavigator | None = None
+        self.river: RiverDriver | FarmPatrol | None = None
         self._init_navigator()
         self.coastline_navigator = CoastlineVisualNavigator(self, direction=config.patrol.direction)
 
@@ -99,17 +119,27 @@ class FishingContext:
         self.skip_fish_until: float = 0.0
         self.last_eat_time: float = 0.0
         self.eat_backoff_until: float = 0.0
+        self.food_cancel_until: float = 0.0
         self.patrol_step_idx: int = 0
         self.last_reel_outcome: str = "unknown"
         self.recent_reel_lost_hud_at: float = 0.0
         self.recent_reel_was_gold: bool = False
 
     def _init_navigator(self) -> None:
+        if self.config.mode in POND_MODES:
+            if self.is_live:
+                self.river = LinePatrol(self) if self.config.mode == FishingMode.LINE else FarmPatrol(self)
+            return
         route_path = resolve_project_path(self.config.navigation.route_path, self.project_root)
+        live_route = self.is_live and self.config.mode in (FishingMode.ROUTE, FishingMode.NAV_ONLY)
         if not route_path.exists():
+            if live_route:
+                raise ValueError("所选路线文件不存在，请重新选择。")
             return
         try:
             route = NavigationRoute.from_file(route_path)
+            if route.info.river and live_route:
+                self.river = RiverDriver(self, route)
             if route.info.map_image and not self.localizer.map_localizer.has_map:
                 from petit_fish.vision.roi import imread_unicode
 
@@ -121,10 +151,23 @@ class FishingContext:
             self.navigator = AutoNavigator(route, self.localizer, self)
             self.stats.current_route = route.name
         except Exception as exc:
+            if live_route:
+                raise ValueError(f"路线加载失败，{exc}") from exc
             logger.warning("加载寻路路线失败 (%s): %s", route_path, exc)
 
     def bind_engine(self, engine: Any) -> None:
         self.engine = engine
+
+    def switch_to_coast(self) -> None:
+        """渔场会话到达海边码头时保留统计和热键，后续改用完整沿海巡钓流程。"""
+        path = "assets/pipelines/fishing_patrol.json"
+        self.engine.spec = PipelineSpec.from_file(resolve_project_path(path, self.project_root))
+        self.config.mode = FishingMode.PATROL
+        self.config.pipeline_path = path
+        self.river = self.patrol_lock = self.target_fish = None
+        self.stats.current_waypoint = ""
+        self.event_bus.publish("coast_takeover")
+        logger.info("中央渔场巡钓中连续确认海边码头，自动切换到沿海找鱼并折返")
 
     def is_stopped(self) -> bool:
         return bool(self.engine is not None and self.engine.is_stopped)
@@ -144,12 +187,22 @@ class FishingContext:
         frame = self.capture.grab()
         if frame is not None:
             self.last_frame = frame
+            if (self.is_live and self.config.mode == FishingMode.FARM and self.engine is not None
+                    and not self.engine.is_paused and not self.is_stopped()
+                    and time.monotonic() >= self._next_idle_refresh):
+                if _refresh_idle_timers():
+                    self._next_idle_refresh = time.monotonic()+30.
+                else:
+                    self._next_idle_refresh = float("inf")
+                    logger.warning("未能刷新系统空闲计时，请检查自动睡眠设置")
         elif self.is_live:
             self.input.release_all()
             self.last_frame = None
         return frame
 
     def handle_overlay(self, frame: Frame) -> bool:
+        if cancel_extra_food(self, frame):
+            return True
         if self.daily_reward.handle(self, frame):
             return True
         return self.new_fish_dialog.handle(self, frame)
@@ -361,16 +414,25 @@ class AimAndCastAction(CustomAction):
                 # 回正迈步期间鱼还在游。偏离中心时重新转镜并让身体跟上，避免追着旧坐标抛。
                 frame = context.last_frame
                 # 近鱼不能强制拉回人物遮罩中央。和转镜流程保留相同的侧方拖竿空间。
-                near_side = (frame is not None and context.config.mode == FishingMode.PATROL
-                             and posed[1] > frame.height*.43)
-                if frame and abs(posed[0]/frame.width - .5) > (.14 if near_side else .07) and cfg_cast.aim_before_cast:
+                near_side = frame is not None and live.near_side_target(context, frame, posed, context.target_fish)
+                side_limit = .115 if context.config.mode in POND_MODES else .14
+                if frame and abs(posed[0]/frame.width - .5) > (side_limit if near_side else .07) and cfg_cast.aim_before_cast:
                     corrected = live.align(context, posed, use_current=True)
                     aligned = live.prepare_cast_pose(context, corrected) if corrected else None
-                    if not aligned or abs(aligned[0]/frame.width - .5) > (.14 if near_side else .085):
+                    if not aligned or abs(aligned[0]/frame.width - .5) > (side_limit if near_side else .085):
                         logger.info("回正后目标继续偏移，取消此竿并短暂跳过以防反复抢镜")
                         context.target_fish = None
                         self._cooldown_after_aim_abort(context)
                         return False
+            patrol = context.config.mode == FishingMode.PATROL
+            if context.config.mode in POND_MODES or (patrol and not context.target_fish.is_gold):
+                aligned = live.verify_cast_target(context, aligned)
+                if aligned is None:
+                    logger.info("抛竿前未确认水中鱼影，跳过当前目标")
+                    context.target_fish = None
+                    if patrol:
+                        self._cooldown_after_aim_abort(context)
+                    return False
             return live.cast(context, aligned)
 
         if cfg_cast.aim_before_cast and target_point is not None:
@@ -758,13 +820,43 @@ class SkipSettlementAction(CustomAction):
 class RecoverResetAction(CustomAction):
     def run(self, context: FishingContext, reco: RecognitionResult, param: dict[str, Any]) -> bool:
         context.input.release_all()
-        context.stats.missed_bites += 1
-        context.publish_state()
+        frame = context.last_frame
+        if context.is_live and context.config.mode in POND_MODES:
+            # 超时和咬钩可能在同一帧发生。已有卷轮或咬钩时直接交还接管节点。
+            frame = context.grab_frame()
+            if frame is None or context.is_stopped():
+                return not context.is_stopped()
+            hud = classify_hud(frame)
+            if hud == Hud.REEL or (hud == Hud.CAST and live._bite_visible(context, frame)):
+                logger.info("超时复核发现咬钩或卷轮，继续收线")
+                return True
         if context.config.bite.recast_on_timeout and (not context.is_live or (
-                context.last_frame is not None and classify_hud(context.last_frame) == Hud.CAST)):
+                frame is not None and classify_hud(frame) == Hud.CAST)):
             logger.info("等待咬钩超时，自动收竿重置并准备重新抛竿")
             context.input.press_action(context.config.input.cast_button, hold_ms=65)
-            context.wait_interruptible(0.5)
+            if context.is_live and context.config.mode in POND_MODES:
+                # 收竿动画期间仍可能咬钩。只在连续看到未咬钩的抛竿状态时补按。
+                for _ in range(17):
+                    if not context.wait_interruptible(.1):
+                        return False
+                    frame = context.grab_frame()
+                    if frame is None or context.is_stopped():
+                        return not context.is_stopped()
+                    hud = classify_hud(frame)
+                    if hud == Hud.REEL or (hud == Hud.CAST and live._bite_visible(context, frame)):
+                        logger.info("收竿期间发现咬钩或卷轮，继续收线")
+                        return True
+                    if hud != Hud.CAST:
+                        break
+                else:
+                    logger.info("收竿未生效，补按一次")
+                    context.input.press_action(context.config.input.cast_button, hold_ms=90)
+                    if not context.wait_interruptible(.5):
+                        return False
+            elif not context.wait_interruptible(.5):
+                return False
+        context.stats.missed_bites += 1
+        context.publish_state()
         context.target_fish = None
         return True
 
@@ -816,6 +908,12 @@ class SpotExhaustedRecognizer(CustomRecognition):
     """判断当前路线钓点是否已钓满设定条数，触发自动寻路前往下一钓点。"""
 
     def analyze(self, context: FishingContext, frame: Frame, param: dict[str, Any]) -> RecognitionResult:
+        if getattr(context, "river", None):
+            if (context.is_live and context.config.mode in POND_MODES
+                    and classify_hud(frame) in (Hud.CAST, Hud.REEL)):
+                # 让 ResumeFishing 拿到第二帧，避免抢先启动寻路而错过接管。
+                return RecognitionResult(False, algorithm="WaitForResume")
+            return RecognitionResult(hit=context.patrol_lock is None, algorithm="RiverResume")
         if context.navigator is None:
             return RecognitionResult(hit=False, algorithm="SpotExhausted(no_nav)")
         exhausted = context.navigator.is_current_spot_exhausted()
@@ -831,6 +929,8 @@ class RouteNavigateAction(CustomAction):
     """按 BGI 路径点 JSON 自动导航至下一个钓点；实机无常驻小地图时自动降级为海岸线纯视觉自动寻路。"""
 
     def run(self, context: FishingContext, reco: RecognitionResult, param: dict[str, Any]) -> bool:
+        if getattr(context, "river", None):
+            return context.river.seek()
         if context.navigator is None:
             logger.warning("未加载有效寻路路线，改用海岸线纯视觉自动寻路")
             context.coastline_navigator.patrol_step_until_fish(max_duration_sec=5.0)
@@ -857,6 +957,8 @@ class RouteRunAllAction(CustomAction):
     """纯自动寻路模式：完整跑完路线中的全部路径点。"""
 
     def run(self, context: FishingContext, reco: RecognitionResult, param: dict[str, Any]) -> bool:
+        if getattr(context, "river", None):
+            return context.river.seek()
         if context.navigator is None:
             logger.error("未加载有效寻路路线")
             return False

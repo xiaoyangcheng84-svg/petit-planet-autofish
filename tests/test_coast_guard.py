@@ -55,6 +55,23 @@ class TestCoastGuard(unittest.TestCase):
                 self.assertGreater(dx*sign, 0)
                 self.assertTrue(nav.can_lock_fish(obs))
 
+    def test_convex_sand_bend_only(self):
+        sand = PierView(0., 0., .34, .03, False, .32)
+        for direction, sign in [("ccw", -1), ("clockwise", 1)]:
+            left, right = (.61, .37) if sign < 0 else (.37, .61)
+            obs = CoastlineObservation(True, .46, (.53+.07*sign, .28), .43, 19*sign,
+                                       coast_y_left=left, coast_y_right=right)
+            nav = CoastlineVisualNavigator(self.ctx, direction)
+            self.assertEqual(nav.coast_controls(obs, 1., sand), ("CHECK_SEA", 0, False, None))
+            status, dx, side, key = nav.coast_controls(obs, 1.18, sand)
+            self.assertEqual((status, side, key), ("FACE_SEA", False, None))
+            self.assertTrue(0 < dx*sign <= 54)
+            self.assertEqual(nav.coast_controls(obs, 1.22, sand)[1], 0)
+            for other in [PierView(0., 0., .03, .38, False, .32), PierView(0., 0., .34, .03, True, .32)]:
+                base = CoastlineVisualNavigator(self.ctx, direction)
+                check = CoastlineVisualNavigator(self.ctx, direction)
+                self.assertEqual(check.coast_controls(obs, 2., other), base.coast_controls(obs, 2.))
+
     def test_back_and_strafe_keep_side_key_longer(self):
         obs = CoastlineObservation(True, .46, (.54,.3), .41, 8., coast_y_left=.36, coast_y_right=.53)
         self.ctx.fish_detector.extract_coastline.return_value = obs
@@ -581,6 +598,22 @@ class TestCoastGuard(unittest.TestCase):
                     v = inspect_pier(frame, right)
                     self.assertFalse(v.dock)
                     self.assertFalse(self.nav._bridge_ahead(v))
+
+    def test_distant_centered_beam_needs_direction(self):
+        im = np.full((300, 480, 3), (150, 105, 6), np.uint8)
+        im[185:] = (60, 43, 69)
+        im[:44, 200:280] = (83, 115, 157)
+        for y in range(4, 44, 8):
+            cv2.line(im, (200, y), (280, y), (55, 70, 87), 2)
+        for right in (True, False):
+            v = inspect_pier(im, right)
+            self.assertTrue(v.dock)
+            self.assertFalse(self.nav._bridge_ahead(v))
+        # 同一段横梁在斜向沙岸的投影靠近中央。只在行进方向与桥头一致时折返。
+        im[110:185, 280:410] = (60, 43, 69)
+        for scene, right in ((im, True), (cv2.flip(im, 1), False)):
+            self.assertTrue(self.nav._bridge_ahead(inspect_pier(scene, right)))
+            self.assertFalse(self.nav._bridge_ahead(inspect_pier(scene, not right)))
 
     def test_confirm_same_platform_and_record_only_confirming_frame(self):
         def platform(x):

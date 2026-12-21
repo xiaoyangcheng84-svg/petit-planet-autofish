@@ -43,7 +43,7 @@ def scene(fish=None, marker=None, solid=False, held=False):
 class TestDrag(unittest.TestCase):
     def setUp(self):
         ctx = self.ctx = MagicMock()
-        ctx.config = load_config()
+        ctx.config = load_config(extra_overrides={"mode":"patrol"})
         ctx.fish_detector = FishShadowDetector(ctx.config.fish_shadow)
         ctx.input = MockInputController()
         ctx.is_stopped.return_value = False

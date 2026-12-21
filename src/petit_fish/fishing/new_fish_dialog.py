@@ -16,7 +16,7 @@ import numpy as np
 
 from petit_fish.core.types import Frame
 from petit_fish.fishing.daily_reward import reward_footer
-from petit_fish.fishing.food import food_drawer_open
+from petit_fish.fishing.food import food_cancel_point, food_drawer_open
 from petit_fish.vision.fishing_hud import Hud, classify_hud
 
 if TYPE_CHECKING:
@@ -236,12 +236,13 @@ class NewFishDialog:
             return False
         if classify_hud(frame) != Hud.UNKNOWN:
             return False
-        if food_drawer_open(frame) or reward_footer(frame) is not None:
+        if food_cancel_point(frame) is not None or food_drawer_open(frame) or reward_footer(frame) is not None:
             self.next_check = now + 0.8
             return False
 
         recent_at = float(getattr(ctx, "recent_reel_lost_hud_at", 0.0) or 0.0)
-        after_reel = recent_at > 0.0 and (now - recent_at) <= self._POST_REEL_WINDOW_SEC
+        # 结算横幅已确认渔获时，紧接着出现的图鉴也可能只有趣味文案。
+        after_reel = not count_catch or (recent_at > 0.0 and (now - recent_at) <= self._POST_REEL_WINDOW_SEC)
         has_box = dialogue_box_candidate(frame)
 
         # 非收线后的普通 Hud.UNKNOWN 画面，必须先通过快速视觉预筛才调用 OCR，避免无谓开销
@@ -337,8 +338,7 @@ class NewFishDialog:
                     ctx.navigator.spot_catches += 1
                 ctx.stats.missed_bites = max(0, ctx.stats.missed_bites - 1)
                 ctx.publish_state()
-                log.info("新鱼对话框已结束并恢复持竿，确认渔获，累计 %d 条 (金边 %d 条)",
-                         ctx.stats.catches, ctx.stats.gold_catches)
+                log.info("新鱼对话框已结束并恢复持竿，确认渔获，累计 %d 条", ctx.stats.catches)
             else:
                 log.info("新鱼对话框已点击关闭，恢复持竿界面")
             ctx.recent_reel_lost_hud_at = 0.0

@@ -13,6 +13,7 @@ class ControlDecision:
     command: ReelCommand
     reason: str
     duty_cycle: float
+    tap_ms: int = 0
 
 
 class TensionReelController:
@@ -27,6 +28,9 @@ class TensionReelController:
     def __init__(self, config: TensionConfig) -> None:
         self.config = config
         self._red_next: float | None = None
+        self._red_start: float | None = None
+        self._last_red: float | None = None
+        self._gap_ms = config.red_gap_ms
         self._last_safe_line: float | None = None
         self._holding: bool = False
         self._hold_started_at: float | None = None
@@ -36,6 +40,8 @@ class TensionReelController:
 
     def reset(self) -> None:
         self._red_next = None
+        self._red_start = self._last_red = None
+        self._gap_ms = self.config.red_gap_ms
         self._last_safe_line = None
         self._holding = False
         self._hold_started_at = None
@@ -51,18 +57,20 @@ class TensionReelController:
         duty = on_ms / max(1.0, on_ms + off_ms)
         return on_ms / 1000.0, off_ms / 1000.0, duty
 
-    def step_live(self, sample: TensionSample, now: float) -> ControlDecision:
+    def step_live(self, sample: TensionSample, now: float, *, sea: bool = False) -> ControlDecision:
         """实机收线策略：白线与黄线全程持续长按，仅在红线时短按点控；退回黄/白线立即恢复长按。"""
         is_yellow = sample.zone == TensionZone.WARNING and sample.filtered_tension < 0.45
         if sample.zone == TensionZone.SAFE or is_yellow:
             self._last_safe_line = now
             self._red_next = None
+            self._red_start = self._last_red = None
             self._holding = True
             return ControlDecision(ReelCommand.HOLD, "yellow_hold" if is_yellow else "white_hold", 1.)
 
         # 短时丢线可延续安全状态。无法确认线色时松开等下一帧，绝不生成点按。
         if sample.zone != TensionZone.DANGER:
-            if self._red_next is None:
+            self._last_red = None
+            if self._red_next is None and (not sea or self._last_safe_line is not None):
                 if self._last_safe_line is None:
                     self._last_safe_line = now
                 if now - self._last_safe_line <= .12:
@@ -74,19 +82,28 @@ class TensionReelController:
         # 一旦见红立刻松手，只有当前帧仍处于危险状态时才执行短点。
         self._holding = False
         self._last_safe_line = None
+        fresh = self._last_red is not None and 0 <= now - self._last_red <= .14
+        self._last_red = now
         if self._red_next is None:
+            self._red_start = now
             self._red_next = now + self.config.red_gap_ms / 1000
             return ControlDecision(ReelCommand.RELEASE, "red_stop_hold", 0.)
         if now < self._red_next:
             return ControlDecision(ReelCommand.RELEASE, "red_gap", 0.)
-        cycle_ms = self.config.red_tap_ms + self.config.red_gap_ms
+        tap, self._gap_ms = self.config.red_tap_ms, self.config.red_gap_ms
+        if sea and fresh and self._red_start is not None:
+            # 手操短红约为按两帧、松一帧。持续红线逐步加长泄力，慢帧沿用保守节奏。
+            blend = min(1., max(0., (now - self._red_start - .8) / .9))
+            tap = round(self.config.sea_red_tap_ms*(1-blend) + tap*blend)
+            self._gap_ms = round(self.config.sea_red_gap_ms*(1-blend) + self._gap_ms*blend)
+        cycle_ms = tap + self._gap_ms
         self._red_next = now + cycle_ms / 1000
-        return ControlDecision(ReelCommand.TAP, "red_tap", self.config.red_tap_ms / cycle_ms)
+        return ControlDecision(ReelCommand.TAP, "red_tap", tap / cycle_ms, tap)
 
     def tap_released(self, now: float) -> None:
         # 调度延迟不能挤占两次点按之间的松手时间。
         if self._red_next is not None:
-            self._red_next = now + self.config.red_gap_ms / 1000
+            self._red_next = now + self._gap_ms / 1000
 
     def step(self, sample: TensionSample, now: float) -> ControlDecision:
         # 1. 红线危险区：最高优先级强制泄力

@@ -19,12 +19,13 @@ import cv2
 import numpy as np
 
 from petit_fish.core.config import NavigationConfig, resolve_project_path
-from petit_fish.core.types import Frame, OverlayBox, PixelRect, Pose2D
+from petit_fish.core.types import FishingMode, Frame, OverlayBox, PixelRect, Pose2D
 from petit_fish.fishing.food import can_eat, eat_food
 from petit_fish.vision.fish_shadow import PATROL_SCAN_BOTTOM
 from petit_fish.vision.fishing_hud import Hud, classify_hud, low_stamina_hud
 from petit_fish.vision.roi import imread_unicode
 from petit_fish.vision.pier import PierView, inspect_pier
+from petit_fish.vision.sand import SandEdge, detect_sand_edge, sand_ahead
 
 logger = logging.getLogger("petit_fish.nav.coastline")
 
@@ -40,6 +41,9 @@ class CoastlineVisualNavigator:
         self._last_unstuck_time = 0.0
         self._slope = 0.0
         self._last_turn = 0.0
+        self._sand_bend_at: float | None = None
+        self._sand_bend_turns = 0
+        self._reset_sand()
         self._last_status = ""
         self._last_sea_side = 1 if direction == "clockwise" else -1
         self._anchor_sig: np.ndarray | None = None
@@ -63,7 +67,6 @@ class CoastlineVisualNavigator:
         self._slide_start_y = 0.
         self._back_allowed = 0.
         self._step_land_streak = 0
-        self._step_land_last_at = -math.inf
         self._last_water_at = -math.inf
         self._verify_water = False
         self._seek_steps = 0
@@ -193,6 +196,17 @@ class CoastlineVisualNavigator:
             self._unstuck_level = 0
         return None
 
+    def _sand_nearby(self, view: PierView | None) -> bool:
+        return (view is not None and self.cfg.sand_guide
+                and self.context.config.mode == FishingMode.PATROL
+                and view.sand >= .10
+                and not (view.visible or view.dock or view.on_deck or view.rail_exit))
+
+    def _beach_recovery(self, frame: Frame | None) -> bool:
+        if frame is None or not self.cfg.sand_guide or self.context.config.mode != FishingMode.PATROL:
+            return False
+        return self._sand_nearby(inspect_pier(frame.image, self.direction == "clockwise"))
+
     def _unstuck_hop(self, obs: Any = None, frame: Frame | None = None) -> bool:
         """只对持续移动却没有位移的情况绕障。先保留原方向绕过礁石/凹湾，连续 3 次均失败再沿开阔岸反向。"""
         self._release_keys()
@@ -219,6 +233,12 @@ class CoastlineVisualNavigator:
             logger.info("连续受阻，沿原岸反向巡逻 %s", self.direction)
         side = self.cfg.move_right_key if self.direction == "clockwise" else self.cfg.move_left_key
         forward = self.cfg.move_forward_key
+        if self._beach_recovery(frame):
+            # 退向陆地后再盲走一整段容易越过干湿线。每次只移一小步，交回逐帧巡航。
+            self._slide_until = 0.
+            self.context.character_facing = "unknown"
+            logger.info("沙滩受阻，沿岸短移后复查干湿线")
+            return self._hold_keys([side], .18, with_sprint=False)
         # 优先保持原方向绕开障碍：Level 1 贴岸跃过或凹湾轻退；Level 2 深度斜退绕大礁石/凹角；Level 3 才反转方向。
         close = obs.coast_y_center_norm >= .34
         ahead = obs.coast_y_right if self.direction == "clockwise" else obs.coast_y_left
@@ -300,6 +320,8 @@ class CoastlineVisualNavigator:
     def reset_turn_state(self, pause_sec: float = 0.0) -> None:
         """退出瞄准/抛竿回到巡逻时清空旧斜率平滑值，防止首帧按转镜前角度反向甩镜。"""
         self._slope = 0.0
+        self._sand_bend_at = None
+        self._reset_sand()
         if pause_sec > 0.0:
             self._last_turn = max(self._last_turn, time.perf_counter() + pause_sec)
 
@@ -307,7 +329,8 @@ class CoastlineVisualNavigator:
     def _same_bridge(prev: PierView, view: PierView) -> bool:
         """停步后复核同一位置。两处交替闪烁的浪花不能凑成两帧码头。"""
         a, b = prev.evidence, view.evidence
-        if a and b and a.ahead and b.ahead:
+        if (a and b and a.ahead and b.ahead
+                and (a.branch == "pontoon") == (b.branch == "pontoon")):
             x, y, w, h = a.box
             u, v, width, height = b.box
             dx = min(x+w, u+width) - max(x, u)
@@ -389,6 +412,7 @@ class CoastlineVisualNavigator:
     # 限制持续向前的时间。海浪、视角变化或新的扫描节点不能重置冷却。
     _FORWARD_SEC = .48
     _REST_SEC = .82
+    _SAND_STEP_SEC = .16
 
     def _cancel_forward_timer(self) -> None:
         with self._timer_lock:
@@ -396,7 +420,7 @@ class CoastlineVisualNavigator:
                 self._forward_timer.cancel()
                 self._forward_timer = None
 
-    def _start_forward(self) -> None:
+    def _start_forward(self, duration: float | None = None, *, renew: bool = False) -> None:
         """即使下一帧截图或识别阻塞也松开 W。旧计时器不能松开下一次动作的键。"""
         key = self.cfg.move_forward_key
 
@@ -406,10 +430,14 @@ class CoastlineVisualNavigator:
                     self._forward_timer = None
                     self.context.input.key_up(key)
 
-        timer = threading.Timer(self._FORWARD_SEC, release)
+        timer = threading.Timer(self._FORWARD_SEC if duration is None else duration, release)
         timer.daemon = True
         with self._timer_lock:
-            self.context.input.key_down(key)
+            # 走线只在连续确认路面时续时。若上一次已超时松键，须重新按下。
+            if self._forward_timer is not None:
+                self._forward_timer.cancel()
+            if not renew or self._forward_timer is None:
+                self.context.input.key_down(key)
             self._forward_timer = timer
             timer.start()
 
@@ -437,9 +465,11 @@ class CoastlineVisualNavigator:
             )
         return ahead < .345 and ahead < obs.coast_y_center_norm - .045
 
-    def coast_controls(self, obs, now: float) -> tuple[str, int, bool, str | None]:
+    def coast_controls(self, obs, now: float, view: PierView | None = None,
+                       image: np.ndarray | None = None) -> tuple[str, int, bool, str | None]:
         """先判岸线距离，再按可见海面决定是否能横移。只有短步靠岸时使用 W。"""
-        status, dx, side, key = self._coast_plan(obs, now)
+        self._update_sand(obs, view, image, now)
+        status, dx, side, key = self._coast_plan(obs, now, view)
         # 只看到边角水域时 FACE_SEA 和 SEEK_SEA 可相互切换。两者合计限制，
         # 达上限后不进入人工死等，而是返回 RECOVER_SEA 交由巡逻主循环执行全自动脱困对海恢复。
         if status in ("FACE_SEA", "SEEK_SEA"):
@@ -461,7 +491,7 @@ class CoastlineVisualNavigator:
                 elif abs(scaled) < 10:
                     scaled = 10 if scaled > 0 else -10
                 dx = max(-cap, min(cap, scaled))
-        elif side or status == "RETURN_SEA":
+        elif side or status in ("RETURN_SEA", "SAND_RETURN"):
             if self._travel_last_ts is None or now - self._travel_last_ts > 1.2:
                 self._travel_since = now
                 self._travel_accum = 0.0
@@ -498,7 +528,13 @@ class CoastlineVisualNavigator:
         # 两次靠岸均无进展且海面充足时，改为连续长滑行沿岸推进，不再每 0.48s 停步空顶空气墙。
         y = obs.coast_y_center_norm
         can_slide = (y >= .19 and abs(obs.water_center_norm[0]-.53) <= .145
-                     and abs(self._slope) < 18 and not self._receding(obs))
+                     and abs(self._slope) < 18 and not self._receding(obs) and not self._sand_ahead)
+        if status == "SAND_RETURN" and self._sand_edge is not None:
+            # 纠偏过程中不能沿用上次的长横移，尤其是行进侧已经越过干湿线时。
+            ahead = self._sand_edge.right if self.direction == "clockwise" else self._sand_edge.left
+            if self._sand_dry or ahead < self._sand_edge.center - .025:
+                self._slide_until = 0.
+                can_slide = False
         if now < self._slide_until and (y < self._slide_start_y - .025 or obs.water_ratio < .085):
             self._slide_until = 0.
         if not self._forward_until and now >= self._forward_allowed and now >= self._slide_until:
@@ -507,7 +543,7 @@ class CoastlineVisualNavigator:
             if previous is not None and now - previous[0] <= 2.8 and abs(y-previous[1]) <= .038:
                 attempts = previous[2]
             if attempts >= 2 and can_slide and obs.water_ratio >= .085:
-                slide_dur = 1.85 if obs.water_ratio >= .15 else .48
+                slide_dur = 1.85 if obs.water_ratio >= .15 and status != "SAND_RETURN" else .48
                 self._slide_until = now + slide_dur
                 self._slide_start_y = y
                 # 海面充足时保留 1 次空气墙记忆，长滑行结束后最多轻探 1 次即可继续连续横移
@@ -525,8 +561,9 @@ class CoastlineVisualNavigator:
             # 已在上一次指令中按下，至少让出一帧，避免慢帧跨过整个冷却期。
             self._forward_until = 0.
         elif now >= self._forward_allowed:
-            self._forward_until = now + self._FORWARD_SEC
-            self._forward_allowed = self._forward_until + self._REST_SEC
+            short = status == "SAND_RETURN"
+            self._forward_until = now + (self._SAND_STEP_SEC if short else self._FORWARD_SEC)
+            self._forward_allowed = self._forward_until + (.38 if short else self._REST_SEC)
             return status, dx, side, key
         # 靠岸冷却期也要松开横移，否则弯岸上每走两步就抵消刚才的靠近。
         return "CHECK_SEA", dx, False, None
@@ -535,6 +572,8 @@ class CoastlineVisualNavigator:
     _MAX_IDLE_TURNS = 13
 
     def reset_sea_search(self) -> None:
+        self._sand_bend_at = None
+        self._reset_sand()
         self._idle_turns = self._prior_yaw = 0
         self._turn_damp = 1.0
         self._travel_since = None
@@ -587,8 +626,79 @@ class CoastlineVisualNavigator:
                 or not self._left_origin and self._seek_steps >= 6 and similarity > .986):
             self._seek_steps = self._MAX_SEARCH_STEPS
 
-    def _coast_plan(self, obs, now: float) -> tuple[str, int, bool, str | None]:
+    def _reset_sand(self) -> None:
+        self._sand_ahead = False
+        self._sand_sample: tuple[float, SandEdge] | None = None
+        self._sand_edge: SandEdge | None = None
+        self._sand_dry = False
+        self._sand_wait_until = 0.
+
+    def _update_sand(self, obs, view, image, now):
+        # 只有实机沿海巡钓使用此约束。桥、草地和寻海阶段完全交还原逻辑。
+        self._sand_ahead = False
+        if (image is None or not self._sand_nearby(view)
+                or not obs.has_water or obs.water_ratio < .10 or self._seek_steps):
+            self._reset_sand()
+            return
+        if view.grass >= .12 or view.sand < .20:
+            self._reset_sand()
+            # 绿色浅滩也会计入草地比例。只在确实看见海面和单侧沙带时处理。
+            self._sand_ahead = sand_ahead(image, self.direction == "clockwise")
+            return
+        edge = detect_sand_edge(image)
+        last, self._sand_sample = self._sand_sample, (now, edge) if edge else None
+        self._sand_edge = None
+        ahead = (edge.right if self.direction == "clockwise" else edge.left) if edge else None
+        if edge and last is None and min(edge.center, ahead) < .675 and now > self._sand_wait_until + .45:
+            # 首次看到脚下可能已越界时，只刹车一帧，复核后才发方向键。
+            self._sand_wait_until = max(self._sand_wait_until, now+.08)
+        if (not edge or not last or not 0 < now-last[0] <= .4
+                or abs(edge.center-last[1].center) > .065
+                or abs(edge.slope_deg-last[1].slope_deg) > 12):
+            if now >= self._sand_wait_until:
+                self._sand_dry = False
+            return
+        self._sand_edge = edge
+        # 角色落脚点约在屏高 65%。回到湿沙后留出余量，避免在边界反复启停。
+        self._sand_dry = edge.center < (.705 if self._sand_dry else .675)
+        self._sand_wait_until = now + .18
+
+    def _sand_plan(self, obs, now, right, offset):
+        edge = self._sand_edge
+        if edge is None:
+            # 刚才明确可见的沙线突然被浪盖住，先制动，绝不用旧斜率继续走。
+            return ("CHECK_SEA", 0, False, None) if now < self._sand_wait_until else None
+        y = obs.coast_y_center_norm
+        if abs(offset) > .145 or abs(obs.coast_slope_deg) > 26:
+            return None
+        ahead = edge.right if right else edge.left
+        toward_dry = ahead < .675 and ahead < edge.center-.025
+        # 浪峰会把海面边缘推到脚后。已复核的干湿线仍能约束移动方向。
+        if not (self._sand_dry or toward_dry) and (
+                abs(obs.coast_slope_deg-edge.slope_deg) > 21
+                or not .24 <= y <= min(.59, edge.center-.045) or obs.water_ratio > .77):
+            return None
+        turn = .75*edge.slope_deg + .25*self._slope
+        dx = 0
+        if abs(turn) > 4.5 and now-self._last_turn >= .14:
+            limit = min(42, self.cfg.max_turn_dx_per_step)
+            dx = max(-limit, min(limit, round(turn*self.cfg.yaw_px_per_deg)))
+            self._last_turn = now
+        # 快走出湿沙时先把镜头转到与沙线垂直，再短步靠海，禁止直接按 S 退向陆地。
+        if abs(turn) >= 18 or (toward_dry and abs(turn) >= 8):
+            return "FACE_SEA", dx, False, None
+        if self._sand_dry or toward_dry:
+            self._returning = True
+            return "SAND_RETURN", dx, False, self.cfg.move_forward_key
+        self._returning = False
+        self._last_approach = None
+        self._slide_until = 0.
+        slow = min(ahead, edge.center) < .75 or abs(turn) > 5 or y < .415
+        return ("SAND_FOLLOW" if slow else "COAST_RUN"), dx, True, None
+
+    def _coast_plan(self, obs, now: float, view: PierView | None = None) -> tuple[str, int, bool, str | None]:
         limit = self.cfg.max_turn_dx_per_step
+        previous_bend, self._sand_bend_at = self._sand_bend_at, None
         if not obs.has_water or obs.water_ratio < .048:
             # 浪花或曝光突变可使单帧水面消失。先松键复核，不沿旧方向盲走或转镜。
             if not self._seek_steps and now - self._last_water_at < .36:
@@ -628,6 +738,40 @@ class CoastlineVisualNavigator:
         right = self.direction == "clockwise"
         ahead = obs.coast_y_right if right else obs.coast_y_left
         behind = obs.coast_y_left if right else obs.coast_y_right
+        if self._sand_ahead and abs(offset) <= .145 and .24 <= y <= .58:
+            self._slide_until = 0.
+            if abs(offset) <= .08 and abs(obs.coast_slope_deg) < 12 and y < .43:
+                self._returning = True
+                return "SAND_RETURN", 0, False, self.cfg.move_forward_key
+            dx = 0
+            if now - self._last_turn >= .14:
+                direction = (1 if offset > 0 else -1) if abs(offset) > .08 else (-1 if right else 1)
+                dx = direction*min(limit, 38)
+                self._last_turn = now
+            return "FACE_SEA", dx, False, None
+        # 圆凸沙角：前侧水线绕向脚边，后侧仍为较平的沙岸。排除直斜岸、栈桥和草地。
+        sign = 1 if right else -1
+        if (view is not None and view.sand >= .22 and view.grass < .12
+                and not (view.visible or view.dock or view.rail_exit or view.on_deck)
+                and obs.coast_fitted and .23 <= obs.water_ratio <= .72
+                and .31 <= y <= .56 and offset*sign >= -.035 and obs.coast_slope_deg*sign >= 11
+                and ahead is not None and behind is not None and .22 <= behind <= .46
+                and ahead >= .48 and ahead-behind >= .14 and ahead-y >= .065
+                and (ahead-y)-(y-behind) >= .04):
+            self._sand_bend_at = now
+            if previous_bend is None or now - previous_bend > .45:
+                self._sand_bend_turns = 0
+                return "CHECK_SEA", 0, False, None
+            if self._sand_bend_turns < 4:
+                self._returning = False
+                self._slide_until = 0.
+                self._last_approach = self._recent_shore = None
+                dx = 0
+                if now - self._last_turn >= .14:
+                    dx = sign * min(limit, 54, max(12, round(abs(obs.coast_slope_deg)*self.cfg.yaw_px_per_deg)))
+                    self._last_turn = now
+                    self._sand_bend_turns += 1
+                return "FACE_SEA", dx, False, None
         # 1) 行进侧岸线已内凹贴近脚边（V 形凹湾），或近岸大浪单帧退潮但侧边浪线仍贴脚时，绝不按 W 往前硬凑
         cove_pinned = (ahead is not None and ahead >= .48 and y >= .32 and obs.water_ratio >= .32)
         nearshore_wave_hold = (
@@ -641,6 +785,10 @@ class CoastlineVisualNavigator:
             and obs.water_ratio >= .10
             and ((behind is not None and behind >= .34) or (right and offset < -.08) or (not right and offset > .08))
         )
+        if not concave_headland:
+            guided = self._sand_plan(obs, now, right, offset)
+            if guided is not None:
+                return guided
         if y >= self._NEAR or cove_pinned or nearshore_wave_hold:
             self._returning = False
             self._last_approach = None
@@ -677,23 +825,21 @@ class CoastlineVisualNavigator:
         coast_fitted = getattr(obs, "coast_fitted", True)
         flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and y >= .64)
         if y > .59 or obs.water_ratio > .77:
+            # 浪头冲到脚下但干沙就在身后，后退会越界。保持沿岸慢行，等水线退去。
+            if self._sand_nearby(view):
+                return "COAST_SLIDE", dx, True, None
             # 低海面占比或陡斜岸边（常见于码头/桥墩/急弯）禁止按 S 倒退，避免越退越往内陆走。
             if flat_fallback or (obs.water_ratio <= .77 and (obs.water_ratio < .35 or abs(obs.coast_slope_deg) > 22.0)):
                 # 检测框内只见纯水、未拟合出真实岸线（y 为 0.68/0.81 兜底值或平斜率高台兜底）
                 # 严禁按 S 倒退导致丢海进入 STEP_LAND ↔ 360°寻海死循环，改为沿岸侧移寻找真实岸线。
                 return "COAST_SLIDE", dx, True, None
-            if now - self._step_land_last_at > 4.0:
-                self._step_land_streak = 0
             if self._step_land_streak >= 2:
-                # 连续 2 次后退仍离水过近（陡岸/岸沿视角）时改用侧移脱出，避免原地反复退进陆地。
-                self._step_land_streak = 0
-                self._back_allowed = now + 2.2
+                # 两次后退后必须看到水线回落并沿岸走出一段，不能只靠等待反复解锁 S。
                 return "COAST_SLIDE", dx, True, None
             if now < self._back_allowed:
                 return "CHECK_SEA", dx, False, None
             self._back_allowed = now + .75
             self._step_land_streak += 1
-            self._step_land_last_at = now
             return "STEP_LAND", dx, False, self.cfg.move_back_key
         if self._returning:
             return "RETURN_SEA", dx, False, self.cfg.move_forward_key
@@ -705,6 +851,8 @@ class CoastlineVisualNavigator:
                 return "COAST_SLIDE", dx, True, None
             return "FACE_SEA", dx, False, None
         if obs.water_ratio < .30 or bend or falling or y < .415:
+            return "COAST_SLIDE", dx, True, None
+        if self._sand_nearby(view) and self._sand_edge is None and (falling or abs(self._slope) > 4):
             return "COAST_SLIDE", dx, True, None
         return "COAST_RUN", dx, True, None
 
@@ -792,10 +940,14 @@ class CoastlineVisualNavigator:
             flat_fallback = (not coast_fitted) or (abs(obs.coast_slope_deg) < .05 and obs.coast_y_center_norm >= .64)
             need_back = (not flat_fallback) and (obs.coast_y_center_norm >= .45 or obs.water_ratio >= .48)
             hold_sec = min(1.15, (.56 if need_back else .52) + .22 * max(0, self._recover_rounds - 1))
+            beach = self._beach_recovery(frame)
+            if beach:
+                need_back = False
+                hold_sec = .18
             keys = [side, self.cfg.move_back_key] if need_back else [side]
             self.context.character_facing = "unknown"
             if not self._hold_keys(keys, hold_sec, with_sprint=False,
-                                   jump_after=None if need_back else .12):
+                                   jump_after=None if need_back or beach else .12):
                 return False
             if need_back:
                 now_b = time.perf_counter()
@@ -1020,7 +1172,8 @@ class CoastlineVisualNavigator:
             for k in keys:
                 inp.key_up(k)
 
-    def patrol_step_until_fish(self, max_duration_sec: float = 5.5, min_walk_sec: float = 1.0) -> bool:
+    def patrol_step_until_fish(self, max_duration_sec: float = 5.5, min_walk_sec: float = 1.0,
+                               *, farm=None, scan=True, stationary=False) -> bool:
         """沿海岸线切线方向大步移动寻路找鱼；仅当连续确认看见真实黑鱼影时才停步返回 True。"""
         t_start = time.perf_counter()
         deadline = t_start + max_duration_sec
@@ -1034,6 +1187,7 @@ class CoastlineVisualNavigator:
         adjust_key: str | None = None
         first_pier: PierView | None = None
         fish_streak = 0
+        missed_confirmation = False
         last_fish_pt: tuple[int, int] | None = None
 
         try:
@@ -1055,7 +1209,13 @@ class CoastlineVisualNavigator:
 
                 # 首帧停步，复核同一处桥梁后沿来路折返。
                 view = None
-                if self.context.is_live:
+                if farm is not None:
+                    if not stationary and not moving_strafe and farm.off_strip(frame):
+                        farm.reason = "strip"
+                        return False
+                    if moving_strafe and farm.watch(frame, farm.walk_time+now-farm.moving_since):
+                        return False
+                elif self.context.is_live:
                     view = inspect_pier(frame.image, self.direction == "clockwise", tracking=first_pier is not None)
                     if self._bridge_pending(view, now, moving_strafe and self._last_status in ("COAST_RUN", "COAST_SLIDE")):
                         self._release_keys()
@@ -1089,12 +1249,27 @@ class CoastlineVisualNavigator:
 
                 # 1. 在走出最小起步步距且不在不可达鱼影跳过冷却期时，持续扫描真实黑鱼/金边鱼影
                 skip_cooldown = self.context.is_live and now < getattr(self.context, "skip_fish_until", 0.0)
-                fish_res = self.context.fish_detector.detect(
-                    frame, max_y_ratio=PATROL_SCAN_BOTTOM if self.context.is_live else 1.,
-                    patrol_sides=self.context.is_live)
-                obs = self.context.fish_detector.extract_coastline(frame)
-                if (not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None
-                        and (not self.context.is_live or self.can_lock_fish(obs))):
+                if farm is not None and not scan:
+                    if not moving_strafe:
+                        inp.key_down(strafe_key)
+                        moving_strafe = True
+                        farm.moving_since = time.perf_counter()
+                        self.context.character_facing = "right"
+                    self.context.publish_preview(frame, [], stage="RiverScan")
+                    if not self.context.wait_interruptible(.04):
+                        return False
+                    continue
+                if farm is not None:
+                    from petit_fish.fishing.live import _find_fish
+                    fish_res = _find_fish(self.context, frame)
+                    farm.select_target(fish_res, frame, last_fish_pt)
+                else:
+                    fish_res = self.context.fish_detector.detect(
+                        frame, max_y_ratio=PATROL_SCAN_BOTTOM if self.context.is_live else 1.,
+                        patrol_sides=self.context.is_live)
+                obs = self.context.fish_detector.extract_coastline(frame) if farm is None else None
+                if (scan and not skip_cooldown and elapsed >= min_walk_sec and fish_res.hit and fish_res.box is not None
+                        and (farm is not None or not self.context.is_live or self.can_lock_fish(obs))):
                     pt = fish_res.box.center
                     # 巡逻时暂缓锁定极远且贴边的鱼影，避免先猛转抢镜再丢失回甩；横跑靠近后即可正常锁定。
                     far_edge = (
@@ -1111,9 +1286,14 @@ class CoastlineVisualNavigator:
                         fish_streak = 1
                     if not far_edge:
                         last_fish_pt = pt
+                        if fish_streak == 1:
+                            missed_confirmation = False
                     if not far_edge and self.context.is_live and fish_streak < required_confirm:
                         # 首帧即制动。奔跑到下一帧时目标可能已经滑出视野。
                         self._release_keys()
+                        if farm is not None and farm.moving_since is not None:
+                            farm.walk_time += time.perf_counter()-farm.moving_since
+                            farm.moving_since = None
                         moving_strafe = sprinting = False
                         self._reset_motion()
                         adjust_key = None
@@ -1131,18 +1311,48 @@ class CoastlineVisualNavigator:
                         self.context.target_fish = fish_res.detail.get("best")
                         if self.context.is_live and self.context.target_fish is not None:
                             self.context.patrol_lock = (frame.timestamp, self.context.target_fish)
-                        self.context.publish_preview(frame, fish_res.overlays, stage="CoastFishLocked")
-                        logger.info("沿岸锁定 %s %s，%d 帧确认，海面 %.0f%%",
-                                    getattr(self.context.target_fish, "label", "fish"), pt,
-                                    fish_streak, obs.water_ratio*100)
+                        self.context.publish_preview(frame, fish_res.overlays, stage="RiverFish" if farm else "CoastFishLocked")
+                        label = getattr(self.context.target_fish, "label", "fish")
+                        if farm is None:
+                            logger.info("沿岸锁定 %s %s，%d 帧确认，海面 %.0f%%",
+                                        label, pt, fish_streak, obs.water_ratio*100)
+                        else:
+                            logger.info("渔场锁定 %s %s，%d 帧确认，本帧候选 %d",
+                                        label, pt, fish_streak, len(fish_res.detail.get("candidates", [])))
                         return True
                 else:
+                    # 停步后人物或竿尖可能短暂挡住鱼身。保留一次原位复核，仍须两次实际命中。
+                    if (farm is not None and self.context.is_live and not skip_cooldown
+                            and fish_streak and not missed_confirmation and not moving_strafe
+                            and self.context.config.mode == FishingMode.FARM):
+                        missed_confirmation = True
+                        if not self.context.wait_interruptible(.07):
+                            return False
+                        continue
                     fish_streak = 0
                     last_fish_pt = None
 
+                if stationary:
+                    # 转角原地复扫沿用上面的多帧锁定。没有可钓目标就立即继续转镜。
+                    return False
+
+                if farm is not None:
+                    # 由 farm.watch 负责转角和隔堤。不要每帧再做一次海岸分析或修改沿海状态。
+                    if not moving_strafe:
+                        inp.key_down(strafe_key)
+                        farm.moving_since = time.perf_counter()
+                        moving_strafe = True
+                        self.context.character_facing = "right" if strafe_key == self.cfg.move_right_key else "left"
+                        self.context.stats.current_state = "COAST_SLIDE"
+                        self.context.publish_state()
+                    self.context.publish_preview(frame, fish_res.overlays, stage="RiverScan")
+                    if not self.context.wait_interruptible(.025):
+                        return False
+                    continue
+
                 # 2. 提取实时海面与海岸线几何，采用「面海切线横跑 + 岸线斜率跟转 + 距海自动调节」
                 now = time.perf_counter()
-                status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now)
+                status, turn_dx, want_strafe, want_adjust = self.coast_controls(obs, now, view, frame.image)
                 if obs.has_water and obs.coast_y_center_norm >= self._NEAR:
                     self._push_history.clear()
                 elif (view is not None and not self._pier_latched and now >= self._pier_cooldown
@@ -1207,7 +1417,7 @@ class CoastlineVisualNavigator:
                         inp.key_up(adjust_key)
                     if want_adjust is not None:
                         if want_adjust == self.cfg.move_forward_key:
-                            self._start_forward()
+                            self._start_forward(self._SAND_STEP_SEC if status == "SAND_RETURN" else None)
                         else:
                             inp.key_down(want_adjust)
                         if want_adjust == self.cfg.move_back_key:
@@ -1258,6 +1468,12 @@ class CoastlineVisualNavigator:
                         continue
 
                 overlays = list(fish_res.overlays)
+                if self._sand_edge is not None:
+                    edge = self._sand_edge
+                    for i in range(13):
+                        x = round((.25+i/24)*frame.width)
+                        y = round((edge.left+(edge.right-edge.left)*i/12)*frame.height)
+                        overlays.append(OverlayBox(PixelRect(x-3, y-2, 6, 4), "", (65, 225, 255), 2))
                 overlays.append(
                     OverlayBox(
                         PixelRect(10, max(10, frame.height - 46), 440, 34),
@@ -1272,6 +1488,9 @@ class CoastlineVisualNavigator:
                     return False
         finally:
             self._release_keys()
+            if farm is not None and farm.moving_since is not None:
+                farm.walk_time += time.perf_counter()-farm.moving_since
+                farm.moving_since = None
         return False
 
 

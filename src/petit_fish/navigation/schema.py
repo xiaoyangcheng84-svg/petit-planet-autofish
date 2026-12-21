@@ -11,6 +11,32 @@ from pydantic import BaseModel, Field
 from petit_fish.core.config import resolve_project_path
 
 
+class RiverCalibration(BaseModel):
+    """原图像素到校准时游戏客户区的等比变换，以及玩家箭头的颜色和轮廓。"""
+
+    frame_width: int = Field(gt=0)
+    frame_height: int = Field(gt=0)
+    origin: tuple[float, float]
+    scale: float = Field(gt=0, le=100)
+    hsv: tuple[int, int, int]
+    arrow: list[tuple[int, int]] = Field(min_length=3, max_length=512)
+    yaw: float
+
+
+class RiverSettings(BaseModel):
+    travel: Literal["circuit", "return", "once"] = "circuit"
+    water_side: Literal["inside", "outside", "left", "right"] = "inside"
+    # 仅当玩家主动选择按起点推算时启用，单位为导入原图像素 / 秒。
+    walk_px_s: float | None = Field(default=None, ge=5, le=2000)
+    calibration: RiverCalibration | None = None  # 空值直接从第一个路点起步
+    auto_run: bool = True
+    map_key: str = Field(default="m", pattern=r"^(?:[a-z0-9]|tab|f[1-6]|f11|f12)$")
+    close_key: str = Field(default="esc", pattern=r"^(?:[a-z0-9]|tab|esc|f[1-6]|f11|f12)$")
+    overlay_x: float = Field(default=.97, ge=0, le=1)
+    overlay_y: float = Field(default=.15, ge=0, le=1)
+    overlay_size: float = Field(default=.23, ge=.12, le=.45)
+
+
 class RouteInfo(BaseModel):
     """路线元信息。"""
 
@@ -20,6 +46,7 @@ class RouteInfo(BaseModel):
     map_image: str = "assets/maps/sim_coast_map.png"
     loop: bool = True
     version: str = "1.0"
+    river: RiverSettings | None = None
 
 
 class Waypoint(BaseModel):
@@ -33,6 +60,7 @@ class Waypoint(BaseModel):
     move_mode: Literal["walk", "run", "dash"] = "run"
     action: str = ""
     action_params: dict[str, Any] = Field(default_factory=dict)
+    high_bank: bool = False  # 河鱼路线中，从上一点到本点的岸段，含原路折返
     arrive_radius: float | None = None
     face_yaw: float | None = Field(default=None, description="到达该点后自动对齐的目标朝向角(度，东=0，南=90，北=-90)")
     max_catches: int | None = Field(default=None, description="若为钓点，在此处最多钓几条后前往下个点")
@@ -62,8 +90,13 @@ class NavigationRoute(BaseModel):
     def to_file(self, path: str | Path) -> Path:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        data = self.model_dump(mode="json")
+        if self.info.river is None:
+            data["info"].pop("river", None)
+            for pos in data["positions"]:
+                pos.pop("high_bank", None)
         p.write_text(
-            json.dumps(self.model_dump(mode="json"), ensure_ascii=False, indent=2),
+            json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         return p
