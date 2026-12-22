@@ -1,4 +1,57 @@
-# 《星布谷地》沿岸巡钓（Petit Planet AutoFish） v0.3.42
+# 《星布谷地》淡水鱼海鱼通用版 V1.2.16
+
+**[下载 Windows x64 免安装版（117.6 MiB）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v1.2.16/PetitPlanetAutoFish-v1.2.16-win-x64.zip)** · [发布说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.2.16) · [本版源码与完整使用说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.2.16#readme)
+
+工具通过游戏画面识别鱼影和岸线，使用前台键鼠操作完成巡岸、抛竿和收线。无需安装 Python 即可运行 Windows 版。
+
+## 第一次使用
+
+1. 退出旧版，把下载的 ZIP 完整解压到新文件夹，运行 `PetitPlanetAutoFish.exe`。保留同目录下的配置和资源文件。
+2. 进入游戏，装备鱼竿，关闭地图和菜单，保留默认键鼠提示。根据下表选择模式。
+3. 首次建议将「钓几条停」设为 1，点击开始并让游戏保持前台。切出游戏会暂停，切回后按 **F9** 继续。**F10** 停止，**F8** 保存截图。
+
+| 模式 | 推荐起点和朝向 |
+| --- | --- |
+| 中央渔场巡钓（默认） | 站在中央平台下方直岸偏右的位置，面向下方水塘。可在「常用设置」查看地图和推荐起点。 |
+| 沿海找鱼 | 站在湿沙上面向海面，让镜头同时拍到沙滩和水面。默认开启干湿沙滩分界线纠偏。 |
+| 走线模式 | 站在岸边连续白线旁，镜头沿白线看向行进方向。 |
+
+## 长时间巡钓
+
+在中央渔场确认能正常过角和抛竿后，可将「钓几条停」设为 0。配置文件 `config/settings.yaml` 中的 `max_catches` 和 `max_duration_min` 均默认为 0，表示不限数量和时长。使用自动进食前，请先把食物放进游戏的 Z 快捷栏。
+
+- **花坛边卡住**时，程序会先松键。确认人物两侧的白线和前方水道后，再转正镜头，分步回岸，随后重新找鱼。
+- **连续受阻**时，程序依次等待 2、5、15 秒，再每隔 45 秒复查。一直看不清水道时可能长时间停在原地。可按 F9 暂停，移到直岸并面向水塘，再按 F9 继续。
+- **保持游戏前台**。中央渔场巡钓期间会定期刷新 Windows 系统和显示器的空闲计时，暂停、失焦或停止后不再刷新。锁屏、合盖或手动休眠会影响巡钓。
+
+本版通过 298 项自动化测试，并用现场截图和模拟移动反馈完成了相当于 8 小时的加速回放。尚未验证实机连续整夜运行。
+
+<details>
+<summary>校验 Windows 压缩包</summary>
+
+在下载目录用 PowerShell 运行 `Get-FileHash .\PetitPlanetAutoFish-v1.2.16-win-x64.zip -Algorithm SHA256`，结果应为
+
+```text
+0b132e10a9ce38d16af5b98501bdc2c306f10e21c9c3135d6b97f51d62992e47
+```
+
+</details>
+
+## 从源码运行
+
+要运行与下载包对应的版本，请使用 [v1.2.16 标签](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.2.16)。在仓库目录中执行以下命令。
+
+```powershell
+git fetch origin tag v1.2.16
+git switch --detach v1.2.16
+python -m pip install -e .
+python main.py
+```
+
+当前 `main` 分支保留 v0.3.42 的沿海巡钓源码。新版淡水鱼和海鱼的开发工作在 [feature/river-route](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/feature/river-route) 分支。
+
+<details>
+<summary>展开 main 分支的 v0.3.42 沿海版说明和历史记录</summary>
 
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)
@@ -338,3 +391,5 @@ python packaging/build_release.py
 
 - **开源协议**：本项目采用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。你可以自由学习、修改和分发本项目，但任何基于本项目的修改或二次分发作品必须以同样的 GPL-3.0 协议公开源代码。
 - **免责声明**：本项目仅供计算机视觉、自动化状态机架构（MAA / BGI 设计模式）学习与技术研究使用。使用任何第三方辅助脚本均可能违反目标游戏的服务条款，请自行评估并承担相应风险。
+
+</details>
