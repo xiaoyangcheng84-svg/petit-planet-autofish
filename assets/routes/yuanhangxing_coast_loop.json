@@ -1,0 +1,149 @@
+{
+  "name": "yuanhangxing_coast_loop",
+  "info": {
+    "author": "PetitAutoFish (基于用户实机远航星7图无缝拼接)",
+    "description": "远航星 360° 环岛沙滩自动寻路钓鱼路线：南岸码头 -> 西岸 -> 北岸 -> 东岸 -> 东南岸 全自动循环",
+    "map_name": "yuanhangxing_island",
+    "map_image": "assets/maps/yuanhangxing_island.png",
+    "loop": true,
+    "version": "1.0"
+  },
+  "positions": [
+    {
+      "id": 1,
+      "name": "南岸木码头入口",
+      "x": 503.9,
+      "y": 819.2,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 90.0,
+      "max_catches": 2
+    },
+    {
+      "id": 2,
+      "name": "西南沙滩弯角",
+      "x": 297.2,
+      "y": 775.1,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    },
+    {
+      "id": 3,
+      "name": "西海岸南钓点",
+      "x": 227.5,
+      "y": 596.0,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 180.0,
+      "max_catches": 2
+    },
+    {
+      "id": 4,
+      "name": "西海岸北钓点",
+      "x": 243.8,
+      "y": 361.9,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 180.0,
+      "max_catches": 2
+    },
+    {
+      "id": 5,
+      "name": "西北沙滩海湾角",
+      "x": 292.5,
+      "y": 170.0,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    },
+    {
+      "id": 6,
+      "name": "正北海岸西钓点",
+      "x": 685.8,
+      "y": 126.7,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": -90.0,
+      "max_catches": 2
+    },
+    {
+      "id": 7,
+      "name": "正北海岸东钓点",
+      "x": 1111.0,
+      "y": 107.8,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": -90.0,
+      "max_catches": 2
+    },
+    {
+      "id": 8,
+      "name": "东北沙滩转角",
+      "x": 1320.3,
+      "y": 179.1,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    },
+    {
+      "id": 9,
+      "name": "东海岸北钓点",
+      "x": 1381.1,
+      "y": 404.2,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 0.0,
+      "max_catches": 2
+    },
+    {
+      "id": 10,
+      "name": "东海岸南钓点",
+      "x": 1381.1,
+      "y": 659.8,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 0.0,
+      "max_catches": 2
+    },
+    {
+      "id": 11,
+      "name": "东南沙滩弯角",
+      "x": 1332.5,
+      "y": 808.8,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "arrive_radius": 24.0,
+      "face_yaw": 90.0,
+      "max_catches": 2
+    },
+    {
+      "id": 12,
+      "name": "南岸东段回程",
+      "x": 942.5,
+      "y": 808.8,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    }
+  ]
+}

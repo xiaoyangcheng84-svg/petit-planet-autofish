@@ -1,0 +1,25 @@
+{
+  "name": "beacon_homestead_to_pier",
+  "info": {
+    "author": "PetitAutoFish",
+    "description": "3D 导航信标模式示例：锁定视野内蓝色/青色信标光柱直线奔跑至码头钓点",
+    "map_name": "sim_coast_map",
+    "map_image": "assets/maps/sim_coast_map.png",
+    "loop": false,
+    "version": "1.0"
+  },
+  "positions": [
+    {
+      "id": 1,
+      "name": "东湾码头导航信标",
+      "x": 340.0,
+      "y": 415.0,
+      "type": "beacon",
+      "move_mode": "run",
+      "action": "fish",
+      "face_yaw": -90.0,
+      "max_catches": 3,
+      "arrive_radius": 28.0
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+........................................ [  9%]
+.................................................................................................................. [ 38%]
+......................................................................... [ 56%]
+....................................... [ 66%]
+................................... [ 74%]
+............................................ [ 85%]
+.........................................................     [100%]
+============================= slowest 8 durations =============================
+25.48s call     tests/test_autofish.py::TestAutoNavigationAndPathing::test_route_mode_multi_spot_with_obstacle_unstuck_and_fishing
+22.76s call     tests/test_autofish.py::TestClosedLoopSimulation::test_fixed_mode_end_to_end_three_catches_zero_line_breaks
+22.22s call     tests/test_friend14.py::FriendSummaryTests::test_real_ocr_and_full_overlay_pipeline
+16.34s call     tests/test_light_sweep14.py::ExposureRegression::test_seven_exposures_and_negative_modes
+10.10s call     tests/test_autofish.py::TestClosedLoopSimulation::test_patrol_mode_moves_when_no_gold_fish_and_recovers
+6.49s call     tests/test_pond_light.py::PondLightTests::test_local_light_from_morning_to_night
+6.32s call     tests/test_night_video14.py::NightPreviewRegression::test_all_51_frames_ignore_night_reflection_by_player
+3.56s call     tests/test_photos14.py::PhotoTests::test_weather_alternation_and_no_retained_target
+402 passed, 458 subtests passed in 214.11s (0:03:34)

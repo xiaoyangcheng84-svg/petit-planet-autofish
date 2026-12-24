@@ -1,0 +1,22 @@
+# 标准白天 / SDR 16:9 场景预设（默认）
+# 使用交互校准器保存修改时，会增量覆盖到本文件或你新建的 Profile 文件中
+
+fish_shadow:
+  roi: [0.04, 0.14, 0.92, 0.54]
+  dark_v_max: 165
+  dark_contrast_delta: 12
+  core_dark_delta: 16
+
+cast:
+  power_bar_roi: [0.38, 0.72, 0.24, 0.08]
+  fixed_hold_ms: 680
+
+bite:
+  roi: [0.22, 0.25, 0.56, 0.52]
+  fused_threshold: 0.62
+
+tension:
+  roi: [0.34, 0.38, 0.32, 0.44]
+  warn_enter: 0.34
+  danger_enter: 0.62
+  danger_exit: 0.36

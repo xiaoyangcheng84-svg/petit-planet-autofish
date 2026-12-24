@@ -1,0 +1,1840 @@
+{
+  "source": "PetitPlanet-1.4",
+  "version": "1.4",
+  "opencv": "5.1.0",
+  "width": 960,
+  "method": [
+    "先 INTER_AREA 等比缩至 960 宽，再对三通道线性乘增益并截断到 uint8。离线静帧扰动，不代表实机。",
+    "01/02/04/05 要求首选中心命中，07–13/16 检查标注附近候选。04 走线另计。07 两处、16 四处。",
+    "局部跟踪独立输入人工锁定中心。01/02 半径 0.05H+0.01W，21/22 半径 0.016W，其余统一 0.03W。",
+    "21/22 只测已锁定跟踪，不参与检测。returned 为非空返回数，near 为位置符合半径数。",
+    "负例按模式计，03/06 海河、04 海、05 河、17 渔场走线及河道仅排除投影邻域。其余区域未完整标注。"
+  ],
+  "total": {
+    "positive_frames": 84,
+    "all_targets_found": 83,
+    "target_count": 112,
+    "detected": 111,
+    "tracking_tries": 112,
+    "tracking_near": 112,
+    "tracking_returned": 112,
+    "negative_checks": 63,
+    "false_positive": 0,
+    "negative_frames": 35,
+    "negative_frames_hit": 0,
+    "walking_04": 6,
+    "drops_tries": 14,
+    "drops_near": 14,
+    "drops_returned": 14
+  },
+  "by_gain": {
+    "0.75": {
+      "positive_frames": 12,
+      "all_targets_found": 11,
+      "target_count": 16,
+      "detected": 15,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 0,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "0.85": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "0.93": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "1.0": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "1.08": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "1.16": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    },
+    "1.25": {
+      "positive_frames": 12,
+      "all_targets_found": 12,
+      "target_count": 16,
+      "detected": 16,
+      "tracking_tries": 16,
+      "tracking_near": 16,
+      "tracking_returned": 16,
+      "negative_checks": 9,
+      "false_positive": 0,
+      "negative_frames": 5,
+      "negative_frames_hit": 0,
+      "walking_04": 1,
+      "drops_tries": 2,
+      "drops_near": 2,
+      "drops_returned": 2
+    }
+  },
+  "by_photo": {
+    "1": {
+      "positive_frames": 7,
+      "all_targets_found": 6,
+      "target_count": 7,
+      "detected": 6,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "2": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "3": {
+      "negative_checks": 14,
+      "false_positive": 0,
+      "negative_frames": 7,
+      "negative_frames_hit": 0
+    },
+    "4": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7,
+      "negative_checks": 7,
+      "false_positive": 0,
+      "negative_frames": 7,
+      "negative_frames_hit": 0,
+      "walking_04": 6
+    },
+    "5": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7,
+      "negative_checks": 7,
+      "false_positive": 0,
+      "negative_frames": 7,
+      "negative_frames_hit": 0
+    },
+    "6": {
+      "negative_checks": 14,
+      "false_positive": 0,
+      "negative_frames": 7,
+      "negative_frames_hit": 0
+    },
+    "7": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 14,
+      "detected": 14,
+      "tracking_tries": 14,
+      "tracking_near": 14,
+      "tracking_returned": 14
+    },
+    "8": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "9": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "10": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "11": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "12": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "13": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 7,
+      "detected": 7,
+      "tracking_tries": 7,
+      "tracking_near": 7,
+      "tracking_returned": 7
+    },
+    "16": {
+      "positive_frames": 7,
+      "all_targets_found": 7,
+      "target_count": 28,
+      "detected": 28,
+      "tracking_tries": 28,
+      "tracking_near": 28,
+      "tracking_returned": 28
+    },
+    "17": {
+      "negative_checks": 21,
+      "false_positive": 0,
+      "negative_frames": 7,
+      "negative_frames_hit": 0
+    },
+    "21": {
+      "drops_tries": 7,
+      "drops_near": 7,
+      "drops_returned": 7
+    },
+    "22": {
+      "drops_tries": 7,
+      "drops_near": 7,
+      "drops_returned": 7
+    }
+  },
+  "rows": [
+    {
+      "photo": 1,
+      "gain": 0.75,
+      "detected": [
+        false
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.1
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.39
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.1
+      ]
+    },
+    {
+      "photo": 1,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.1
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ]
+    },
+    {
+      "photo": 2,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 3,
+      "gain": 0.75,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 0.85,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 0.93,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 1.0,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 1.08,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 1.16,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 3,
+      "gain": 1.25,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "walking_04": false,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 4,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "walking_04": true,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ],
+      "false_positive": {
+        "sea": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 5,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.24
+      ],
+      "false_positive": {
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 0.75,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 0.85,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 0.93,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 1.0,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 1.08,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 1.16,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 6,
+      "gain": 1.25,
+      "false_positive": {
+        "sea": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 7,
+      "gain": 0.75,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        12.17
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 0.85,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        11.18
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 0.93,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        11.18
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 1.0,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        3.16
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 1.08,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        12.17
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 1.16,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        3.16
+      ]
+    },
+    {
+      "photo": 7,
+      "gain": 1.25,
+      "detected": [
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true
+      ],
+      "track_distance_px": [
+        3.0,
+        3.61
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        20.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        21.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        21.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        20.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        20.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        21.0
+      ]
+    },
+    {
+      "photo": 8,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        21.0
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 9,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.47
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        2.83
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 10,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.0
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.0
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.0
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.0
+      ]
+    },
+    {
+      "photo": 11,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.0
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.41
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.61
+      ]
+    },
+    {
+      "photo": 12,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        1.0
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 0.75,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 0.85,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 0.93,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 1.0,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 1.08,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 1.16,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 13,
+      "gain": 1.25,
+      "detected": [
+        true
+      ],
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.08
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 0.75,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 0.85,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 0.93,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 1.0,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 1.08,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        0.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 1.16,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 16,
+      "gain": 1.25,
+      "detected": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "tracks": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "track_distance_px": [
+        1.0,
+        2.0,
+        2.24,
+        1.0
+      ]
+    },
+    {
+      "photo": 17,
+      "gain": 0.75,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 0.85,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 0.93,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 1.0,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 1.08,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 1.16,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 17,
+      "gain": 1.25,
+      "false_positive": {
+        "farm": false,
+        "walking": false,
+        "river": false
+      }
+    },
+    {
+      "photo": 21,
+      "gain": 0.75,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 0.85,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 0.93,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 1.0,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 1.08,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 1.16,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 21,
+      "gain": 1.25,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        4.12
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 0.75,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        3.16
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 0.85,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.39
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 0.93,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        5.39
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 1.0,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.32
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 1.08,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.32
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 1.16,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.32
+      ]
+    },
+    {
+      "photo": 22,
+      "gain": 1.25,
+      "tracks": [
+        true
+      ],
+      "track_distance_px": [
+        6.32
+      ]
+    }
+  ]
+}

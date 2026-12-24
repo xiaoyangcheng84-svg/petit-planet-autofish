@@ -1,0 +1,4 @@
+CRC OK    x64    entries=1145    bat=0    dishes=12
+EXE c04b35a1da25b0eda8a472172b4587227da8eda8ce783f4f57b0bcd3903d2f13
+ZIP 7c86500ba59fbd408474993729189fc301b97ed867a395008dce9a61e3670318 122606907
+smoke-gui OK    bundled OCR OK

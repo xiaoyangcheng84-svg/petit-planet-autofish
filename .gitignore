@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Build & Release artifacts
+build/
+dist/
+
+# Runtime logs, snapshots, debug frames
+logs/
+*.log
+
+# Local commercial licensing / retail packaging / internal notes & personal captures
+sales/
+tests/test_sales_license.py
+销售交付/
+validation/
+assets/maps/river/
+HANDOVER.md
+
+# Local optional AI models (users place their own .onnx weights)
+assets/models/*.onnx
+assets/models/*.pt
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.lnk

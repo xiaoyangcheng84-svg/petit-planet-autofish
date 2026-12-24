@@ -1,0 +1,205 @@
+[
+  {
+    "id": "dish_00",
+    "name": "和煦花果茶",
+    "ocr_aliases": [
+      "和煦花果茶",
+      "花果茶"
+    ],
+    "recipe": "水果/鲜花 + 鲜花",
+    "tab": "简单",
+    "slot": [
+      0,
+      0
+    ],
+    "thumb": "dish_00_thumb.png",
+    "template": "dish_00_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_01",
+    "name": "肉饼蒸蛋",
+    "ocr_aliases": [
+      "肉饼蒸蛋"
+    ],
+    "recipe": "肉 + 蛋 (+35力气)",
+    "tab": "简单",
+    "slot": [
+      0,
+      1
+    ],
+    "thumb": "dish_01_thumb.png",
+    "template": "dish_01_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_02",
+    "name": "时鱼汤",
+    "ocr_aliases": [
+      "时鱼汤",
+      "鲜鱼汤"
+    ],
+    "recipe": "鱼类 + 鱼类",
+    "tab": "简单",
+    "slot": [
+      0,
+      2
+    ],
+    "thumb": "dish_02_thumb.png",
+    "template": "dish_02_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_03",
+    "name": "蒸海鲜",
+    "ocr_aliases": [
+      "蒸海鲜",
+      "炒蟹贝"
+    ],
+    "recipe": "海鲜 + 海鲜",
+    "tab": "简单",
+    "slot": [
+      1,
+      0
+    ],
+    "thumb": "dish_03_thumb.png",
+    "template": "dish_03_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_04",
+    "name": "馥郁瓜果茶",
+    "ocr_aliases": [
+      "馥郁瓜果茶",
+      "瓜果茶"
+    ],
+    "recipe": "水果 + 水果",
+    "tab": "简单",
+    "slot": [
+      1,
+      1
+    ],
+    "thumb": "dish_04_thumb.png",
+    "template": "dish_04_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_05",
+    "name": "菌菇蒸蛋",
+    "ocr_aliases": [
+      "菌菇蒸蛋",
+      "香菇蒸蛋"
+    ],
+    "recipe": "蘑菇 + 蛋",
+    "tab": "简单",
+    "slot": [
+      1,
+      2
+    ],
+    "thumb": "dish_05_thumb.png",
+    "template": "dish_05_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_06",
+    "name": "海鲜锅(紫)",
+    "ocr_aliases": [
+      "海鲜锅",
+      "龙虾"
+    ],
+    "recipe": "蓝锅海鲜料理(带增益)",
+    "tab": "简单",
+    "slot": [
+      2,
+      0
+    ],
+    "thumb": "dish_06_thumb.png",
+    "template": "dish_06_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_07",
+    "name": "鲜榨果饮",
+    "ocr_aliases": [
+      "鲜榨果饮",
+      "青蔬果汁",
+      "果汁"
+    ],
+    "recipe": "橙片玻璃杯饮品",
+    "tab": "简单",
+    "slot": [
+      2,
+      1
+    ],
+    "thumb": "dish_07_thumb.png",
+    "template": "dish_07_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_08",
+    "name": "菌菇汤",
+    "ocr_aliases": [
+      "菌菇汤"
+    ],
+    "recipe": "蘑菇 + 蘑菇",
+    "tab": "简单",
+    "slot": [
+      2,
+      2
+    ],
+    "thumb": "dish_08_thumb.png",
+    "template": "dish_08_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_09",
+    "name": "什锦砂锅(紫)",
+    "ocr_aliases": [
+      "珍稀什锦砂锅",
+      "什锦砂锅"
+    ],
+    "recipe": "红锅料理(带钓鱼增益)",
+    "tab": "简单",
+    "slot": [
+      3,
+      0
+    ],
+    "thumb": "dish_09_thumb.png",
+    "template": "dish_09_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_10",
+    "name": "靓仔鱼虾汤",
+    "ocr_aliases": [
+      "靓仔鱼虾汤",
+      "鱼虾汤"
+    ],
+    "recipe": "海鱼 + 虾类 (+40力气)",
+    "tab": "简单",
+    "slot": [
+      3,
+      1
+    ],
+    "thumb": "dish_10_thumb.png",
+    "template": "dish_10_tpl.png",
+    "ref_height": 1598
+  },
+  {
+    "id": "dish_11",
+    "name": "谷物粥",
+    "ocr_aliases": [
+      "谷物粥",
+      "云片粥"
+    ],
+    "recipe": "谷物 + 谷物 (敲伐增益)",
+    "tab": "简单",
+    "slot": [
+      3,
+      2
+    ],
+    "thumb": "dish_11_thumb.png",
+    "template": "dish_11_tpl.png",
+    "ref_height": 1598
+  }
+]

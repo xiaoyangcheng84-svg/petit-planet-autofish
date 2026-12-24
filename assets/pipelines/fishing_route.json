@@ -1,0 +1,140 @@
+{
+  "$schema_version": "1.0",
+  "name": "PetitPlanet_RouteFishing",
+  "description": "MAA Pipeline + BGI Auto-Pathing 融合管线：多钓点自动寻路 -> 到达钓点朝向水面 -> 寻鱼影抛竿咬钩红线泄力 -> 钓满/枯竭自动换点循环",
+  "entry": "StartRouteSession",
+  "nodes": {
+    "StartRouteSession": {
+      "description": "初始化多钓点自动寻路路线并导航至首个钓点",
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RouteNavigateAction",
+      "post_delay_ms": 200,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "StartRouteSession"
+      ]
+    },
+    "CheckSpotExhausted": {
+      "description": "判断当前钓点是否已钓满设定条数或连续扫描无鱼，若是则自动寻路前往下一钓点",
+      "recognition": "Custom",
+      "custom_recognition": "SpotExhaustedRecognizer",
+      "action": "Custom",
+      "custom_action": "RouteNavigateAction",
+      "timeout_ms": 150,
+      "post_delay_ms": 200,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "StartRouteSession"
+      ]
+    },
+    "CheckStamina": {
+      "recognition": "Custom",
+      "custom_recognition": "LowStaminaRecognizer",
+      "action": "Custom",
+      "custom_action": "EatFoodAction",
+      "timeout_ms": 150,
+      "post_delay_ms": 400,
+      "next": [
+        "ResumeFishing",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ]
+    },
+    "ScanFishShadow": {
+      "description": "在当前钓点水面扫描鱼影（按策略筛选普通/金边鱼影）",
+      "recognition": "Custom",
+      "custom_recognition": "FishShadowRecognizer",
+      "action": "Custom",
+      "custom_action": "AimAndCastAction",
+      "timeout_ms": 3200,
+      "rate_limit_ms": 120,
+      "next": [
+        "WaitForBite"
+      ],
+      "on_error": [
+        "MarkSpotDryAndMove"
+      ]
+    },
+    "MarkSpotDryAndMove": {
+      "description": "当前钓点暂无符合筛选条件的鱼影，自动寻路前往路线中的下一个钓点",
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RouteNavigateAction",
+      "post_delay_ms": 200,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "MarkSpotDryAndMove"
+      ]
+    },
+    "WaitForBite": {
+      "recognition": "Custom",
+      "custom_recognition": "BiteFusionRecognizer",
+      "action": "Custom",
+      "custom_action": "HookAndTensionReelAction",
+      "timeout_ms": 12000,
+      "rate_limit_ms": 25,
+      "next": [
+        "HandleSettlement"
+      ],
+      "on_error": [
+        "RecoverRecast"
+      ]
+    },
+    "HandleSettlement": {
+      "recognition": "Custom",
+      "custom_recognition": "SettlementRecognizer",
+      "action": "Custom",
+      "custom_action": "SkipSettlementAction",
+      "timeout_ms": 2600,
+      "rate_limit_ms": 120,
+      "post_delay_ms": 250,
+      "next": [
+        "ResumeFishing",
+        "CheckStamina",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ],
+      "on_error": [
+        "CheckStamina",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ]
+    },
+    "RecoverRecast": {
+      "recognition": "DirectHit",
+      "action": "Custom",
+      "custom_action": "RecoverResetAction",
+      "post_delay_ms": 400,
+      "next": [
+        "ResumeFishing",
+        "CheckSpotExhausted",
+        "ScanFishShadow"
+      ]
+    },
+    "ResumeFishing": {
+      "recognition": "Custom",
+      "custom_recognition": "ResumeFishingRecognizer",
+      "timeout_ms": 150,
+      "rate_limit_ms": 70,
+      "next": [
+        "WaitForBite"
+      ]
+    }
+  }
+}

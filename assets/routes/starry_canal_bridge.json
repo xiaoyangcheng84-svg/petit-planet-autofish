@@ -1,0 +1,57 @@
+{
+  "name": "starry_canal_bridge",
+  "info": {
+    "author": "PetitAutoFish",
+    "description": "星空街市运河拱桥往返双钓点寻路巡航路线",
+    "map_name": "sim_coast_map",
+    "map_image": "assets/maps/sim_coast_map.png",
+    "loop": true,
+    "version": "1.0"
+  },
+  "positions": [
+    {
+      "id": 1,
+      "name": "运河西岸钓点",
+      "x": 340.0,
+      "y": 415.0,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "face_yaw": -90.0,
+      "max_catches": 2,
+      "arrive_radius": 22.0
+    },
+    {
+      "id": 2,
+      "name": "拱桥北口",
+      "x": 540.0,
+      "y": 455.0,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    },
+    {
+      "id": 3,
+      "name": "运河东岸钓点",
+      "x": 980.0,
+      "y": 410.0,
+      "type": "fish_spot",
+      "move_mode": "run",
+      "action": "fish",
+      "face_yaw": -90.0,
+      "max_catches": 2,
+      "arrive_radius": 22.0
+    },
+    {
+      "id": 4,
+      "name": "拱桥南口折返点",
+      "x": 620.0,
+      "y": 565.0,
+      "type": "path",
+      "move_mode": "run",
+      "action": "",
+      "arrive_radius": 24.0
+    }
+  ]
+}

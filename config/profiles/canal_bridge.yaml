@@ -1,0 +1,18 @@
+# 星空街市运河 / 海岸巡逻预设（参考 MaaPetit 巡航模式）
+
+mode: patrol
+pipeline_path: assets/pipelines/fishing_patrol.json
+
+fish_shadow:
+  roi: [0.14, 0.22, 0.72, 0.58]
+  filter_mode: gold_first
+
+bite:
+  max_wait_sec: 12.0
+
+patrol:
+  enabled: true
+  move_keys_cycle: ["d", "d", "d", "a", "a", "a"]
+  step_duration_ms: 900
+  turn_camera_dx: 160
+  scans_before_move: 2

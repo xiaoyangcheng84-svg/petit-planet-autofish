@@ -1,0 +1,17 @@
+# 远航星 360° 环岛沙滩多钓点自动寻路 + 钓鱼预设（基于实机远航星全岛地图拼接）
+
+mode: route
+pipeline_path: assets/pipelines/fishing_route.json
+
+fish_shadow:
+  roi: [0.06, 0.14, 0.88, 0.72]
+  filter_mode: gold_first
+  use_water_mask: true
+  dark_contrast_delta: 10
+
+navigation:
+  route_path: assets/routes/yuanhangxing_coast_loop.json
+  map_image_path: assets/maps/yuanhangxing_island.png
+  localizer_backend: auto
+  loop_route: true
+  default_spot_catches: 1
