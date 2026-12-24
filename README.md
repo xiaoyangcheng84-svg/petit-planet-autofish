@@ -1,54 +1,60 @@
-# 《星布谷地》淡水鱼海鱼通用版 V1.2.16
+# 《星布谷地》自动钓鱼与做菜 · 超级拼装版（巡岸补丁2）
 
-**[下载 Windows x64 免安装版（117.6 MiB）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v1.2.16/PetitPlanetAutoFish-v1.2.16-win-x64.zip)** · [发布说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.2.16) · [本版源码与完整使用说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.2.16#readme)
+**[下载 Windows x64 免安装版（118.62 MB）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v1.4-super-turnfix2/PetitPlanetAutoFish_Super_TurnFix2_Windows-x64.zip)** · [发布说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.4-super-turnfix2) · [本版源码与完整说明（`super/turnfix2`）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-turnfix2#readme)
 
-工具通过游戏画面识别鱼影和岸线，使用前台键鼠操作完成巡岸、抛竿和收线。无需安装 Python 即可运行 Windows 版。
+工具通过游戏画面识别鱼影和岸线，使用前台键鼠操作完成巡岸、抛竿、收线与自动做菜。无需安装 Python 即可运行 Windows 版，启动时请确认 Windows 管理员权限提示（`requireAdministrator`）。**不注入进程、不读写内存、不修改游戏文件。**
+
+## 模块拼装与主要变更
+
+- **河鱼 / 中央渔场巡岸（`V1.2.18` + 防误转护栏）**：保留 `1.2.18` 原版 `grass_bank_angle()`（未引入易拉扯的 `narrow_snow`），叠加 `_shore_masks()` 雪夜暗砖去雪沿、`_tilted_straight_edge()` 斜直岸拒判、收紧中心区雪夜花标（受阻停步 `stalled=True` 时放宽兜底），以及 `logs/turn_debug/` + `触发=` 日志。
+- **巡岸补丁2（蓝光雪角 / 蓝砖角）**：在 `_shore_masks()` 中增加相对前方青绿池水的色差剥离，解决做客庭院左下蓝光雪角/蓝砖被误判为水导致 `dry_left=False` 卡角的问题。
+- **海鱼模块（纯 `V1.3` / `v1.3-2`）**：沿海找鱼与海面识别完整沿用 `1.3` 版本。
+- **河鱼识别与钓鱼逻辑（`V1.4`）**：保留 `1.4` 河鱼识别、好友互动总结弹窗关闭（仅点右上角 ×）、空力气检测与 `target_skip` 诊断日志。
+- **自动做菜（直做模式）**：去掉复杂的菜谱网格找菜与滚轮翻页，在游戏里直接打开想做的菜后点击开始即可；默认不限轮数（`0`）、份数 `MAX`、自动 `Esc` 跳过过场，普通/完美烹饪/奇迹盛宴结算画面直判并约每 `0.18s` 补点继续。
+- **食物与力气保护（仅钓鱼模式）**：默认开启自动进食（`Z` 键）。连续 3 次进食仍未恢复力气（或关闭自动进食时连续确认力气为 `0`），会**直接停止钓鱼并释放按键**（非 F9 暂停）；弹出「继续食用」时会双帧复核点「取消」，随后 60 秒内暂停自动进食。
 
 ## 第一次使用
 
-1. 退出旧版，把下载的 ZIP 完整解压到新文件夹，运行 `PetitPlanetAutoFish.exe`。保留同目录下的配置和资源文件。
-2. 进入游戏，装备鱼竿，关闭地图和菜单，保留默认键鼠提示。根据下表选择模式。
-3. 首次建议将「钓几条停」设为 1，点击开始并让游戏保持前台。切出游戏会暂停，切回后按 **F9** 继续。**F10** 停止，**F8** 保存截图。
+1. 退出旧版，把下载的 ZIP 完整解压到新文件夹，运行 `PetitPlanetAutoFish.exe`（保留同目录下的配置和资源文件）。
+2. 保持游戏前台，钓鱼与做菜共用快捷键：**F9 暂停或继续，F10 停止，F8 截图**。同一时间只能运行一项。
+3. 钓鱼首次建议将「钓几条停」设为 `1`；确认能正常过角和抛竿后再设为 `0`（不限数量和时长）。
 
 | 模式 | 推荐起点和朝向 |
 | --- | --- |
 | 中央渔场巡钓（默认） | 站在中央平台下方直岸偏右的位置，面向下方水塘。可在「常用设置」查看地图和推荐起点。 |
 | 沿海找鱼 | 站在湿沙上面向海面，让镜头同时拍到沙滩和水面。默认开启干湿沙滩分界线纠偏。 |
 | 走线模式 | 站在岸边连续白线旁，镜头沿白线看向行进方向。 |
+| 自动做菜（直做模式） | 在游戏中打开并选中想做的菜，设置轮数（`0` 不限）与份数后点「开始做菜」。 |
 
-## 长时间巡钓
+## 验证范围与已知边界
 
-在中央渔场确认能正常过角和抛竿后，可将「钓几条停」设为 0。配置文件 `config/settings.yaml` 中的 `max_catches` 和 `max_duration_min` 均默认为 0，表示不限数量和时长。使用自动进食前，请先把食物放进游戏的 Z 快捷栏。
-
-- **花坛边卡住**时，程序会先松键。确认人物两侧的白线和前方水道后，再转正镜头，分步回岸，随后重新找鱼。
-- **连续受阻**时，程序依次等待 2、5、15 秒，再每隔 45 秒复查。一直看不清水道时可能长时间停在原地。可按 F9 暂停，移到直岸并面向水塘，再按 F9 继续。
-- **保持游戏前台**。中央渔场巡钓期间会定期刷新 Windows 系统和显示器的空闲计时，暂停、失焦或停止后不再刷新。锁屏、合盖或手动休眠会影响巡钓。
-
-本版通过 298 项自动化测试，并用现场截图和模拟移动反馈完成了相当于 8 小时的加速回放。尚未验证实机连续整夜运行。
+- 巡岸补丁单元测试（`test_farm`、`test_farm_navigation`、`test_platform_patrol`）**56/56 通过**；两张他人岛卡角截图回归恢复为 `geometry=True`，`183836` 直岸保持 `False`，16/16 `turn_debug` 真角保留。
+- 实机记录：自己岛上巡岸补丁连续 15 条完整直岸耗时 `7.83–8.83s`（无半路误转）；做菜直做模式实测 7 轮（2 轮高级菜）。`巡岸补丁2` 与长时间挂机稳定性仍待进一步实机验证。
+- 做菜模式建议尽量使用全屏或无边框 `16:10` 窗口；部分 `16:9` 窗口下「获得物品」横幅位置偏上，可能导致模板漏判。
 
 <details>
-<summary>校验 Windows 压缩包</summary>
+<summary>校验 Windows 压缩包（SHA-256）</summary>
 
-在下载目录用 PowerShell 运行 `Get-FileHash .\PetitPlanetAutoFish-v1.2.16-win-x64.zip -Algorithm SHA256`，结果应为
+在下载目录用 PowerShell 运行 `Get-FileHash .\PetitPlanetAutoFish_Super_TurnFix2_Windows-x64.zip -Algorithm SHA256`，结果应为：
 
 ```text
-0b132e10a9ce38d16af5b98501bdc2c306f10e21c9c3135d6b97f51d62992e47
+9c2936d75bcb5bec111feae36b6177ab906e630e5d64e91b88c87b2c710c6558
 ```
 
 </details>
 
 ## 从源码运行
 
-要运行与下载包对应的版本，请使用 [v1.2.16 标签](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.2.16)。在仓库目录中执行以下命令。
+要运行与最新下载包对应的版本，请使用 [v1.4-super-turnfix2 标签](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-turnfix2)：
 
 ```powershell
-git fetch origin tag v1.2.16
-git switch --detach v1.2.16
+git fetch origin tag v1.4-super-turnfix2
+git switch --detach v1.4-super-turnfix2
 python -m pip install -e .
 python main.py
 ```
 
-当前 `main` 分支保留 v0.3.42 的沿海巡钓源码。新版淡水鱼和海鱼的开发工作在 [feature/river-route](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/feature/river-route) 分支。
+历史版本：[v1.2.16 Release](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.2.16)（[feature/river-route](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/feature/river-route) 分支）；当前 `main` 分支源码仍保留 v0.3.42 沿海巡钓版，新版拼装版源码位于 [super/turnfix2](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/super/turnfix2) 分支。
 
 <details>
 <summary>展开 main 分支的 v0.3.42 沿海版说明和历史记录</summary>
