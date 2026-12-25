@@ -598,6 +598,24 @@ class BiteFusionRecognizer(CustomRecognition):
         return result
 
 
+class HookOnlyWaitRecognizer(CustomRecognition):
+    """仅辅助拉鱼钩模式：在持竿待机时静默等待，仅在检测到咬钩或已进入卷轮拉线时接管。"""
+
+    def analyze(self, context: FishingContext, frame: Frame, param: dict[str, Any]) -> RecognitionResult:
+        if context.is_live:
+            hud = classify_hud(frame)
+            if hud == Hud.REEL:
+                return RecognitionResult(True, algorithm=Hud.REEL.name)
+            if hud in (Hud.CAST, Hud.READY):
+                bite = BiteFusionRecognizer._detect_live_bite(context, frame)
+                if bite.hit:
+                    return bite
+                return RecognitionResult(False, algorithm="HookOnlyIdle" if hud == Hud.READY else "HookOnlyWait")
+            return RecognitionResult(False, algorithm=hud.name)
+        _, result = context.bite_detector.update(frame)
+        return result
+
+
 def _detect_settlement_popup(context: FishingContext, frame: Frame) -> RecognitionResult:
     """判定是否已进入渔获结算/新图鉴气泡界面（用于提前结束收线与跳过结算）。"""
     cfg = context.config.settle
@@ -996,6 +1014,7 @@ def build_fishing_registry() -> ComponentRegistry:
     reg.register_recognition("LowStaminaRecognizer", LowStaminaRecognizer())
     reg.register_recognition("FishShadowRecognizer", FishShadowRecognizer())
     reg.register_recognition("BiteFusionRecognizer", BiteFusionRecognizer())
+    reg.register_recognition("HookOnlyWaitRecognizer", HookOnlyWaitRecognizer())
     reg.register_recognition("SettlementRecognizer", SettlementRecognizer())
     reg.register_recognition("SpotExhaustedRecognizer", SpotExhaustedRecognizer())
 

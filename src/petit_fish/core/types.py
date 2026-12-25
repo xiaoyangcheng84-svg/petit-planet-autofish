@@ -14,6 +14,7 @@ class FishingMode(str, Enum):
     """钓鱼与寻路运行模式。"""
 
     FIXED = "fixed"
+    HOOK_ONLY = "hook_only"
     PATROL = "patrol"
     FARM = "farm"
     LINE = "line"

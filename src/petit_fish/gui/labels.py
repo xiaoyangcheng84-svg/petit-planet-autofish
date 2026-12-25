@@ -16,6 +16,7 @@ LOCATION = {"auto": "自动选择（推荐）", "map_match": "对照地图", "od
 STATES = {
     "IDLE": "准备就绪", "PAUSED": "已暂停 · F9 继续", "STOPPED": "已停止",
     "StartRouteSession": "准备路线", "StartSession": "准备钓鱼", "ResumeFishing": "接管钓鱼",
+    "StartHookOnly": "准备辅助拉钩", "HookOnlyWait": "等待手动抛竿/咬钩",
     "CheckSpotExhausted": "检查当前钓点", "MarkSpotDryAndMove": "换下一个钓点",
     "RunFullRoute": "按路线移动", "CheckStamina": "检查力气",
     "ScanFishShadow": "寻找鱼影", "WaitForBite": "等待咬钩", "PatrolMoveAndTurn": "沿岸找鱼",

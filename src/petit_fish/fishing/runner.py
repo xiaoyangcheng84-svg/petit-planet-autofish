@@ -110,6 +110,7 @@ class FishingSessionRunner:
         # 按模式决定 Pipeline 路径
         mode_defaults = {
             FishingMode.FIXED: "assets/pipelines/fishing_fixed.json",
+            FishingMode.HOOK_ONLY: "assets/pipelines/fishing_hook_only.json",
             FishingMode.PATROL: "assets/pipelines/fishing_patrol.json",
             FishingMode.FARM: "assets/pipelines/fishing_route.json",
             FishingMode.LINE: "assets/pipelines/fishing_route.json",

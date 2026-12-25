@@ -1,0 +1,63 @@
+{
+  "$schema_version": "1.0",
+  "name": "PetitPlanet_HookOnlyAssist",
+  "description": "仅辅助拉鱼钩模式：玩家手动走位、转镜和抛竿，程序只负责监测咬钩、自动提竿收线与结算计数",
+  "entry": "StartHookOnly",
+  "nodes": {
+    "StartHookOnly": {
+      "description": "初始化辅助拉钩会话并进入体力检查或咬钩监测",
+      "recognition": "DirectHit",
+      "action": "DoNothing",
+      "post_delay_ms": 120,
+      "next": [
+        "CheckStamina",
+        "HookOnlyWait"
+      ]
+    },
+    "CheckStamina": {
+      "description": "仅在持竿待机且开启自动吃食物时检查体力槽",
+      "recognition": "Custom",
+      "custom_recognition": "LowStaminaRecognizer",
+      "action": "Custom",
+      "custom_action": "EatFoodAction",
+      "timeout_ms": 200,
+      "post_delay_ms": 400,
+      "next": [
+        "HookOnlyWait"
+      ]
+    },
+    "HookOnlyWait": {
+      "description": "被动等待玩家抛竿后咬钩或卷轮出现，不移动角色、不转镜头、不自动抛竿或收竿",
+      "recognition": "Custom",
+      "custom_recognition": "HookOnlyWaitRecognizer",
+      "action": "Custom",
+      "custom_action": "HookAndTensionReelAction",
+      "timeout_ms": 60000,
+      "rate_limit_ms": 25,
+      "next": [
+        "HandleSettlement"
+      ],
+      "on_error": [
+        "HookOnlyWait"
+      ]
+    },
+    "HandleSettlement": {
+      "description": "识别并统计渔获，等待返回持竿界面",
+      "recognition": "Custom",
+      "custom_recognition": "SettlementRecognizer",
+      "action": "Custom",
+      "custom_action": "SkipSettlementAction",
+      "timeout_ms": 2600,
+      "rate_limit_ms": 120,
+      "post_delay_ms": 250,
+      "next": [
+        "CheckStamina",
+        "HookOnlyWait"
+      ],
+      "on_error": [
+        "CheckStamina",
+        "HookOnlyWait"
+      ]
+    }
+  }
+}

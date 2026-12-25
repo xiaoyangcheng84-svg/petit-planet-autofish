@@ -139,6 +139,17 @@ class TestFoodReward(unittest.TestCase):
         self.assertFalse(daily.handle(self.ctx, frame))
         self.assertEqual([e[1] for e in self.ctx.input.events], ["move_client","mouse_down","mouse_up"])
 
+    def test_glowing_footer_accepted_and_solid_bar_rejected(self):
+        # 实机月卡/季卡提示字带发光与抗锯齿，缩放后 nz 约 1920（高于旧上限 1770）
+        glow = np.full((800, 1280, 3), (75, 95, 65), np.uint8)
+        for x in range(554, 728, 16):
+            cv2.rectangle(glow, (x, 756), (x + 10, 773), (230, 240, 248), -1)
+        self.assertIsNotNone(reward_footer(Frame(glow)))
+        # 实心亮色矩形条（fill > 0.72）仍须拒绝
+        bar = np.full((800, 1280, 3), (46, 37, 21), np.uint8)
+        cv2.rectangle(bar, (550, 756), (730, 773), (230, 240, 248), -1)
+        self.assertIsNone(reward_footer(Frame(bar)))
+
     def test_changed_screen_never_clicks(self):
         self.ctx.grab_frame.return_value = Frame(np.zeros_like(popup().image))
         DailyReward().handle(self.ctx, popup())

@@ -273,9 +273,10 @@ class PipelineEngine:
                             fallback = list(self.spec.nodes[cname].on_error)
                             timeout_tag = cname
                             break
-                    log_timeout = logger.debug if timeout_tag == "ScanFishShadow" else logger.info
+                    quiet_timeout = timeout_tag in ("ScanFishShadow", "HookOnlyWait")
+                    log_timeout = logger.debug if quiet_timeout else logger.info
                     log_timeout("等待节点超时 [%s] -> 跳转容错流转 %s", timeout_tag, fallback or [self.spec.entry])
-                    if last_frame is not None and timeout_tag != "ScanFishShadow":
+                    if last_frame is not None and not quiet_timeout:
                         self.context.archiver.archive_error(f"{timeout_tag}_timeout", last_frame.image)
                     candidates = fallback if fallback else [self.spec.entry]
         finally:

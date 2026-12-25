@@ -34,8 +34,11 @@ def reward_footer(frame: Frame) -> np.ndarray | None:
         return None
     white = cv2.threshold(gray, 163, 255, cv2.THRESH_BINARY)[1]
     x, y, w, h = cv2.boundingRect(white)
-    if (105 <= w <= 189 and 9 <= h <= 24 and abs(x + w/2 - 168) <= 10
-            and 350 <= cv2.countNonZero(white) <= 1770):
+    nz = cv2.countNonZero(white)
+    # 实机抗锯齿与发光文字在 336×54 下亮像素可达 ~1920、宽度接近 185~200；
+    # 同时限制填充率 <= 0.72，避免把整块亮色菜单栏误放进 OCR。
+    if (105 <= w <= 220 and 9 <= h <= 26 and abs(x + w/2 - 168) <= 12
+            and 350 <= nz <= 2600 and nz <= .72 * w * h):
         return gray
     return None
 
@@ -92,7 +95,7 @@ class DailyReward:
         if (cv2.absdiff(footer, other).mean() > 9 or cv2.absdiff(before, after).mean() > 14
                 or ctx.is_stopped() or ctx.engine.is_paused):
             return True
-        ctx.input.click("left", cx=fresh.width//2, cy=round(.963*fresh.height), hold_ms=85)
+        ctx.input.click("left", cx=fresh.width//2, cy=round(.953*fresh.height), hold_ms=85)
         self.next_check = time.perf_counter() + 3600.
         ctx.patrol_lock = ctx.target_fish = None
         ctx.last_reel_outcome = "unknown"

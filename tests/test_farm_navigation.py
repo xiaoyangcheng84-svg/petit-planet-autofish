@@ -468,3 +468,27 @@ class FarmNavigationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p._rotate(32)
             self.assertEqual(len(self.ctx.input.events), 2)
+
+    def test_blocked_reviews_cycle_probe_angles_and_archive_frame(self):
+        p = self.patrol
+        p.bypasses = 2
+        p.rest_rounds = 4  # 模拟已经进入 45s 退避且上限不再增加
+        straight = channel()
+        self.ctx.archiver = MagicMock()
+        seen_angles = []
+        with patch.object(p, "_rotate", side_effect=lambda a: seen_angles.append(a)), \
+                patch.object(p, "_ready", return_value=straight):
+            for _ in range(4):
+                with self.assertRaisesRegex(ValueError, "地形仍未移动"):
+                    p._bypass(straight)
+        self.assertEqual(seen_angles, [20, -20, 32, -32, 48, -48, 20, -20])
+        self.assertEqual(p.blocked_reviews, 4)
+        self.assertEqual(self.ctx.archiver.archive_error.call_count, 2)
+        self.assertEqual(
+            [c.args[0] for c in self.ctx.archiver.archive_error.call_args_list],
+            ["FarmBankBlocked", "FarmBankBlocked"],
+        )
+        # 一旦确认拐角，计数清零
+        with patch.object(p, "_ready", return_value=channel(corner=True)):
+            p._bypass(straight)
+        self.assertEqual(p.blocked_reviews, 0)

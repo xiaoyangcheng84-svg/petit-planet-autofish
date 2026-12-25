@@ -81,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--calibrate", action="store_true", help="直接启动交互式 ROI / HSV / 模板校准器")
     p.add_argument("--doctor", action="store_true", help="执行环境、依赖与游戏窗口自检")
     p.add_argument("--profile", default=None, help="指定场景覆盖预设（如 default_1080p / route_coast / night_hdr / canal_bridge）")
-    p.add_argument("--mode", choices=[m.value for m in FishingMode], default=None, help="运行模式：fixed / patrol / farm / line / route / nav_only")
+    p.add_argument("--mode", choices=[m.value for m in FishingMode], default=None, help="运行模式：fixed / hook_only / patrol / farm / line / route / nav_only")
     p.add_argument("--route", default=None, help="指定 BGI 风格寻路路线 JSON 路径（如 assets/routes/yuanhangxing_coast_loop.json）")
     p.add_argument("--filter", choices=[f.value for f in FishTargetFilter], default=None, help="鱼影筛选：all / gold_first / gold_only")
     p.add_argument("--max-catches", type=int, default=None, help="最大钓获条数上限（0 表示无限）")
@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode:
         mode_map = {
             FishingMode.FIXED.value: "assets/pipelines/fishing_fixed.json",
+            FishingMode.HOOK_ONLY.value: "assets/pipelines/fishing_hook_only.json",
             FishingMode.PATROL.value: "assets/pipelines/fishing_patrol.json",
             FishingMode.ROUTE.value: "assets/pipelines/fishing_route.json",
             FishingMode.FARM.value: "assets/pipelines/fishing_route.json",

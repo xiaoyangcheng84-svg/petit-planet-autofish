@@ -417,6 +417,7 @@ class FarmPatrol(ShoreMotion):
         self.grass_check_at = 0.
         self.channel_rechecks = 0
         self.rest_rounds = 0
+        self.blocked_reviews = 0
         self.waiting_for_bank = False
         self.try_side_step = False
         self.corner_stalled = False
@@ -724,8 +725,17 @@ class FarmPatrol(ShoreMotion):
                 if seen >= 2:
                     # 已回到原朝向，从零开始扫角。不要再按一次横移键。
                     self.turn_dx = self.corner_misses = 0
+                    self.blocked_reviews = 0
                     log.info("中央渔场 · 停步复核确认转角，原地扫鱼后进入下一岸")
                     return frame
+        self.blocked_reviews += 1
+        if self.blocked_reviews in (1, 4) or (self.blocked_reviews - 1) % 10 == 0:
+            archiver = getattr(self.ctx, "archiver", None)
+            if archiver is not None and isinstance(frame.image, np.ndarray):
+                try:
+                    archiver.archive_error("FarmBankBlocked", frame.image)
+                except Exception:
+                    pass
         raise _BankBlocked(f"两次绕障后地形仍未移动，停步复核未确认转角（{seen}/3 帧，"
                          f"前方水面 {front:.0%}）")
 
@@ -746,8 +756,11 @@ class FarmPatrol(ShoreMotion):
             return self._find_channel()
         # 反复受阻时先看右侧，不能把被墙角/角色挡住的下一岸一直当作隔堤。
         if self.turn_dx is None and not on_divider_lip(frame.image):
-            # 最后一轮不重复刚失败的同角度探测，先小幅右看，避免越过弯心。
-            angle = (32, 48, 20)[min(self.bypasses, 2)]
+            # 首次沿用 32°/48°/20° 探测；连续停步复核失败后轮换角度，避免永远卡在单一 20° 视角。
+            if self.bypasses >= 2 and self.blocked_reviews >= 1:
+                angle = (32, 48, 20)[(self.blocked_reviews - 1) % 3]
+            else:
+                angle = (32, 48, 20)[min(self.bypasses, 2)]
             self._rotate(angle)
             probe = self._ready()
             right, _, water = bank_view(probe.image, stalled=True)
@@ -760,6 +773,7 @@ class FarmPatrol(ShoreMotion):
                     log.info("中央渔场 · 右侧复核确认岸角，继续转向下一岸")
                     self.turn_dx = angle*20
                     self.corner_misses = 0
+                    self.blocked_reviews = 0
                     return confirm
             self._rotate(-angle)
             frame = self._ready()
@@ -859,6 +873,7 @@ class FarmPatrol(ShoreMotion):
             if self.progress_samples >= 2 and elapsed-self.last_recovery >= 2.5:
                 self.retries = self.bypasses = 0
                 self.rest_rounds = 0
+                self.blocked_reviews = 0
                 self.try_side_step = False
                 self.retreat_left = self._RETREAT_LIMIT
             return False
@@ -1018,6 +1033,7 @@ class FarmPatrol(ShoreMotion):
         self.turn_dx = None
         self.corners += 1
         self.rest_rounds = 0
+        self.blocked_reviews = 0
         self.try_side_step = False
         self.channel_rechecks = 0
         if self.trial:

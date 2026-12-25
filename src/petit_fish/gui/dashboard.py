@@ -18,6 +18,7 @@ MODE_LABELS = [
     ("走线模式", FishingMode.LINE.value),
     ("沿海找鱼", FishingMode.PATROL.value),
     ("原地钓鱼", FishingMode.FIXED.value),
+    ("仅辅助拉鱼钩", FishingMode.HOOK_ONLY.value),
     ("按路线钓鱼", FishingMode.ROUTE.value),
     ("只跑路线，不钓鱼", FishingMode.NAV_ONLY.value),
 ]
@@ -28,6 +29,7 @@ HINT = {
     FishingMode.FARM.value: "推荐从中央平台下方直岸偏右起步，面向下方水塘。海边请选「沿海找鱼」。",
     FishingMode.PATROL.value: "沿海岸行走，发现鱼就停下抛竿。遇桥会折返。",
     FishingMode.FIXED.value: "角色留在原地，只钓附近能抛到的鱼。",
+    FishingMode.HOOK_ONLY.value: "手动走位、转镜和抛竿。程序只负责监测咬钩、提竿收线和结算计数，不移动、不转镜、不自动抛竿。",
     FishingMode.ROUTE.value: "河鱼岸线边走边找鱼。其他路线按钓点停靠。",
     FishingMode.NAV_ONLY.value: "沿选定路线移动，不会抛竿。适合先试走。",
 }
@@ -264,7 +266,7 @@ def build_layout(app):
     button(edit_row,"导入新地图",lambda: app._open_route_editor(river=True)).pack(side="left",expand=True,fill="x")
     farm_map = button(mode_row,"查看地图和推荐起点",app._open_farm_map,FIELD,FG,13,icon="map")
     region = tk.Frame(common,bg=PANEL)
-    choice(region,"选择鱼种",app.var_filter,FISH)
+    filter_row = choice(region,"选择鱼种",app.var_filter,FISH).master.master
     cap = row(region,pady=px(5))
     label(cap,"钓几条停",width=8).pack(side="left")
     def step(amount):
@@ -317,8 +319,13 @@ def build_layout(app):
             app._start_label = "开始跑路线"
         else:
             region.pack(fill="x")
+            if current == FishingMode.HOOK_ONLY.value:
+                filter_row.pack_forget()
+            else:
+                filter_row.pack(before=cap,fill="x",pady=px(5))
             app._start_label = ("开始渔场巡钓" if current == FishingMode.FARM.value else
                                 "开始走线钓鱼" if current == FishingMode.LINE.value else
+                                "开始辅助拉钩" if current == FishingMode.HOOK_ONLY.value else
                                 "开始河鱼巡钓" if river else
                                 "开始沿海找鱼" if current == FishingMode.PATROL.value else "开始钓鱼")
         if not app._running:

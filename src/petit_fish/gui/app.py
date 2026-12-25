@@ -170,6 +170,7 @@ class AutoFishGUI:
         self.var_max_catches.set(limit)
         pipeline_map = {
             FishingMode.FIXED.value: "assets/pipelines/fishing_fixed.json",
+            FishingMode.HOOK_ONLY.value: "assets/pipelines/fishing_hook_only.json",
             FishingMode.PATROL.value: "assets/pipelines/fishing_patrol.json",
             FishingMode.FARM.value: "assets/pipelines/fishing_route.json",
             FishingMode.LINE.value: "assets/pipelines/fishing_route.json",
@@ -606,6 +607,8 @@ class AutoFishGUI:
                                       f" · 脱困 {p.get('unstuck_recoveries', 0)}")
                 elif self._runner and self._runner.config.mode == FishingMode.FIXED:
                     self.stat_nav.set("原地钓鱼")
+                elif self._runner and self._runner.config.mode == FishingMode.HOOK_ONLY:
+                    self.stat_nav.set("仅辅助拉钩")
                 else:
                     self.stat_nav.set(f"已到 {spots} 个钓点 · {wp} 个路点")
                 self.stat_rate.set(f"每小时 {p.get('catches_per_hour', 0.0):.1f} 条")
