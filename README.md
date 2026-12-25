@@ -1,17 +1,15 @@
-# 《星布谷地》自动钓鱼与做菜 · 超级拼装版（巡岸补丁2）
+# 《星布谷地》自动钓鱼与做菜 · 超级拼装1.1
 
-**[下载 Windows x64 免安装版（118.62 MB）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v1.4-super-turnfix2/PetitPlanetAutoFish_Super_TurnFix2_Windows-x64.zip)** · [发布说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.4-super-turnfix2) · [本版源码与完整说明（`super/turnfix2`）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-turnfix2#readme)
+**[下载 Windows x64 免安装版（118.62 MB）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/download/v1.4-super-1.1/PetitPlanetAutoFish_Super_1.1_Windows-x64.zip)** · [发布说明](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/releases/tag/v1.4-super-1.1) · [本版源码与完整说明（`super/turnfix2`）](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-1.1#readme)
 
 工具通过游戏画面识别鱼影和岸线，使用前台键鼠操作完成巡岸、抛竿、收线与自动做菜。无需安装 Python 即可运行 Windows 版，启动时请确认 Windows 管理员权限提示（`requireAdministrator`）。**不注入进程、不读写内存、不修改游戏文件。**
 
 ## 模块拼装与主要变更
 
-- **河鱼 / 中央渔场巡岸（`V1.2.18` + 防误转护栏）**：保留 `1.2.18` 原版 `grass_bank_angle()`（未引入易拉扯的 `narrow_snow`），叠加 `_shore_masks()` 雪夜暗砖去雪沿、`_tilted_straight_edge()` 斜直岸拒判、收紧中心区雪夜花标（受阻停步 `stalled=True` 时放宽兜底），以及 `logs/turn_debug/` + `触发=` 日志。
-- **巡岸补丁2（蓝光雪角 / 蓝砖角）**：在 `_shore_masks()` 中增加相对前方青绿池水的色差剥离，解决做客庭院左下蓝光雪角/蓝砖被误判为水导致 `dry_left=False` 卡角的问题。
-- **海鱼模块（纯 `V1.3` / `v1.3-2`）**：沿海找鱼与海面识别完整沿用 `1.3` 版本。
-- **河鱼识别与钓鱼逻辑（`V1.4`）**：保留 `1.4` 河鱼识别、好友互动总结弹窗关闭（仅点右上角 ×）、空力气检测与 `target_skip` 诊断日志。
-- **自动做菜（直做模式）**：去掉复杂的菜谱网格找菜与滚轮翻页，在游戏里直接打开想做的菜后点击开始即可；默认不限轮数（`0`）、份数 `MAX`、自动 `Esc` 跳过过场，普通/完美烹饪/奇迹盛宴结算画面直判并约每 `0.18s` 补点继续。
-- **食物与力气保护（仅钓鱼模式）**：默认开启自动进食（`Z` 键）。连续 3 次进食仍未恢复力气（或关闭自动进食时连续确认力气为 `0`），会**直接停止钓鱼并释放按键**（非 F9 暂停）；弹出「继续食用」时会双帧复核点「取消」，随后 60 秒内暂停自动进食。
+- **新增「仅辅助拉鱼钩」模式（`hook_only`）**：角色移动、转镜头和抛竿均由手动完成；程序仅在监测到咬钩或已出现卷轮时自动提竿、控红线收线并统计渔获（河鱼、海鱼均可用）。等待手动抛竿期间不会自动收竿、不计空竿、不刷超时截图。
+- **修复中央渔场 25 分钟卡死循环**：绕障两次后（`bypasses >= 2`）再连续停步复核失败时，右探角改为按 `32° → 48° → 20°` 轮换探测（不再死锁在单一 `20°`），并在第 1、4 次及此后每 10 次失败时保存 `logs/on_error/*_FarmBankBlocked.png` 排障图。
+- **修复月卡 / 季卡每日福利弹窗未自动点击**：放宽底部提示条亮度与像素容差（适配 `16:10` / `16:9` / 全屏截图）并微调点击位置，同时保持实心横条拒判。
+- **沿用超级拼装版架构**：`V1.2.18` 河鱼巡岸 + 防误转护栏与蓝光雪角剥离、纯 `V1.3`（`v1.3-2`）海鱼模块、`V1.4` 河鱼识别与钓鱼逻辑、直做模式自动做菜及自动吃食/零力气停机保护。
 
 ## 第一次使用
 
@@ -24,32 +22,33 @@
 | 中央渔场巡钓（默认） | 站在中央平台下方直岸偏右的位置，面向下方水塘。可在「常用设置」查看地图和推荐起点。 |
 | 沿海找鱼 | 站在湿沙上面向海面，让镜头同时拍到沙滩和水面。默认开启干湿沙滩分界线纠偏。 |
 | 走线模式 | 站在岸边连续白线旁，镜头沿白线看向行进方向。 |
+| 仅辅助拉鱼钩 | 任意河边或海边手动走位和抛竿，程序只负责咬钩提竿、红线泄力与结算计数。 |
 | 自动做菜（直做模式） | 在游戏中打开并选中想做的菜，设置轮数（`0` 不限）与份数后点「开始做菜」。 |
 
 ## 验证范围与已知边界
 
-- 巡岸补丁单元测试（`test_farm`、`test_farm_navigation`、`test_platform_patrol`）**56/56 通过**；两张他人岛卡角截图回归恢复为 `geometry=True`，`183836` 直岸保持 `False`，16/16 `turn_debug` 真角保留。
-- 实机记录：自己岛上巡岸补丁连续 15 条完整直岸耗时 `7.83–8.83s`（无半路误转）；做菜直做模式实测 7 轮（2 轮高级菜）。`巡岸补丁2` 与长时间挂机稳定性仍待进一步实机验证。
+- 单元测试（`test_hook_only`、`test_farm_navigation`、`test_farm`、`test_food_reward`、`test_bite_ready_debounce`、`test_live`、`test_cooking14`）**124/124 通过**；源码无头 GUI 切换自检及打包版 `requireAdministrator` 清单校验通过（普通权限构建环境未启动提权版 EXE 执行 `--smoke-gui`）。
+- 实机记录：`巡岸补丁2` 整夜挂机实钓时段（`02:52:57–07:00:02`）收获 516 条（约 `125.3 条/小时`，收线 `515/517`）；本版 `超级拼装1.1` 新增功能仍待实机长测验证。
 - 做菜模式建议尽量使用全屏或无边框 `16:10` 窗口；部分 `16:9` 窗口下「获得物品」横幅位置偏上，可能导致模板漏判。
 
 <details>
 <summary>校验 Windows 压缩包（SHA-256）</summary>
 
-在下载目录用 PowerShell 运行 `Get-FileHash .\PetitPlanetAutoFish_Super_TurnFix2_Windows-x64.zip -Algorithm SHA256`，结果应为：
+在下载目录用 PowerShell 运行 `Get-FileHash .\PetitPlanetAutoFish_Super_1.1_Windows-x64.zip -Algorithm SHA256`，结果应为：
 
 ```text
-9c2936d75bcb5bec111feae36b6177ab906e630e5d64e91b88c87b2c710c6558
+24072a83660cb45dfd99464e0adf8e4cda9519573534f1079de75d340be8cd35
 ```
 
 </details>
 
 ## 从源码运行
 
-要运行与最新下载包对应的版本，请使用 [v1.4-super-turnfix2 标签](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-turnfix2)：
+要运行与最新下载包对应的版本，请使用 [v1.4-super-1.1 标签](https://github.com/xiaoyangcheng84-svg/petit-planet-autofish/tree/v1.4-super-1.1)：
 
 ```powershell
-git fetch origin tag v1.4-super-turnfix2
-git switch --detach v1.4-super-turnfix2
+git fetch origin tag v1.4-super-1.1
+git switch --detach v1.4-super-1.1
 python -m pip install -e .
 python main.py
 ```
